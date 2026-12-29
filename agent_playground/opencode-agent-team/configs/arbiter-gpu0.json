@@ -1,0 +1,12 @@
+{
+  "concurrency_cap": 100,
+  "chars_per_token": 4.0,
+  "auto_calibrate": true,
+  "ema_alpha": 0.3,
+  "max_wait_s": 300.0,
+  "default": { "ttft_slo_s": 8.0, "prefill_speed_tok_s": 4000.0 },
+  "models": {
+    "/opt/mosaic-ae/models/Qwen3-4B":   { "ttft_slo_s": 8.0, "prefill_speed_tok_s": 3000.0 },
+    "/opt/mosaic-ae/models/Qwen3-1.7B": { "ttft_slo_s": 5.0, "prefill_speed_tok_s": 6000.0 }
+  }
+}

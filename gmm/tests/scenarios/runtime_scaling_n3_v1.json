@@ -1,0 +1,960 @@
+{
+ "schema_version": 1,
+ "name": "runtime_scaling_n3_v1",
+ "components": [
+  {
+   "name": "index",
+   "role": "migratable",
+   "min_guarantee": 2147483648,
+   "max_limit": 8589934592
+  },
+  {
+   "name": "cacheA",
+   "role": "elastic",
+   "min_guarantee": 2147483648,
+   "max_limit": 8589934592
+  },
+  {
+   "name": "cacheB",
+   "role": "elastic",
+   "min_guarantee": 2147483648,
+   "max_limit": 8589934592
+  }
+ ],
+ "ticks": [
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 120,
+      "completion_count": 30,
+      "pending_count": 90,
+      "batch_count": 120,
+      "last_update_ts_us": 1000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 1000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 1000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 240,
+      "completion_count": 150,
+      "pending_count": 90,
+      "batch_count": 240,
+      "last_update_ts_us": 2000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 2000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 2000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 360,
+      "completion_count": 270,
+      "pending_count": 90,
+      "batch_count": 360,
+      "last_update_ts_us": 3000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 3000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 3000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 480,
+      "completion_count": 390,
+      "pending_count": 90,
+      "batch_count": 480,
+      "last_update_ts_us": 4000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 4000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 4000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 600,
+      "completion_count": 510,
+      "pending_count": 90,
+      "batch_count": 600,
+      "last_update_ts_us": 5000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 5000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 5000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 720,
+      "completion_count": 630,
+      "pending_count": 90,
+      "batch_count": 720,
+      "last_update_ts_us": 6000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 6000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 6000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 840,
+      "completion_count": 750,
+      "pending_count": 90,
+      "batch_count": 840,
+      "last_update_ts_us": 7000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 7000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 7000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 960,
+      "completion_count": 870,
+      "pending_count": 90,
+      "batch_count": 960,
+      "last_update_ts_us": 8000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 8000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 8000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 1080,
+      "completion_count": 990,
+      "pending_count": 90,
+      "batch_count": 1080,
+      "last_update_ts_us": 9000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 9000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 9000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 1200,
+      "completion_count": 1110,
+      "pending_count": 90,
+      "batch_count": 1200,
+      "last_update_ts_us": 10000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 10000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 10000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 1320,
+      "completion_count": 1230,
+      "pending_count": 90,
+      "batch_count": 1320,
+      "last_update_ts_us": 11000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 11000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 11000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 1440,
+      "completion_count": 1350,
+      "pending_count": 90,
+      "batch_count": 1440,
+      "last_update_ts_us": 12000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 12000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 12000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 1560,
+      "completion_count": 1470,
+      "pending_count": 90,
+      "batch_count": 1560,
+      "last_update_ts_us": 13000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 13000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 13000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 1680,
+      "completion_count": 1590,
+      "pending_count": 90,
+      "batch_count": 1680,
+      "last_update_ts_us": 14000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 14000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 14000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 1800,
+      "completion_count": 1710,
+      "pending_count": 90,
+      "batch_count": 1800,
+      "last_update_ts_us": 15000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 15000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 15000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  },
+  {
+   "dt_s": 2.0,
+   "obs": {
+    "index": {
+     "serving": {
+      "arrival_count": 1920,
+      "completion_count": 1830,
+      "pending_count": 90,
+      "batch_count": 1920,
+      "last_update_ts_us": 16000000
+     },
+     "used_bytes": 4241280204,
+     "budget_bytes": 4294967296
+    },
+    "cacheA": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 16000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    },
+    "cacheB": {
+     "serving": {
+      "arrival_count": 100,
+      "completion_count": 100,
+      "pending_count": 0,
+      "batch_count": 100,
+      "last_update_ts_us": 16000000
+     },
+     "used_bytes": 53687091,
+     "budget_bytes": 3221225472
+    }
+   }
+  }
+ ],
+ "expected": {
+  "gradual": [
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null
+  ],
+  "shadow-price": [
+   null,
+   null,
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ]
+  ],
+  "shadow-price-v1": [
+   null,
+   null,
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "shadow-price-v1",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ]
+  ],
+  "cost-aware-gmm": [
+   null,
+   null,
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ],
+   [
+    "cost-aware-gmm",
+    "cacheA",
+    "index",
+    268435456,
+    "index_up"
+   ]
+  ]
+ }
+}

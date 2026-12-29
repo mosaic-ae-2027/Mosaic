@@ -1,0 +1,18 @@
+{
+  "_comment": "kvarbiter config for the shared 4B subagent GPU. Three subagent roles (investigator, patch-planner, reviewer) share this arbiter's per-GPU queue. Tune ttft_slo_s / prefill_speed_tok_s per role's served model; auto_calibrate refines prefill_speed from observed streaming TTFT.",
+  "concurrency_cap": 6,
+  "chars_per_token": 4.0,
+  "auto_calibrate": true,
+  "ema_alpha": 0.2,
+  "max_wait_s": 600.0,
+  "default": {
+    "ttft_slo_s": 5.0,
+    "prefill_speed_tok_s": 4000.0
+  },
+  "models": {
+    "/opt/mosaic-ae/models/Qwen3-4B": {
+      "ttft_slo_s": 4.0,
+      "prefill_speed_tok_s": 4000.0
+    }
+  }
+}

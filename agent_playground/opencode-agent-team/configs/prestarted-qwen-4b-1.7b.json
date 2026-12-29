@@ -1,0 +1,42 @@
+{
+  "log_dir": "../logs/opencode-agent-team-qwen-4b-1.7b",
+  "generated_endpoint_config": "../logs/opencode-agent-team-qwen-4b-1.7b/endpoints.json",
+  "engines": {
+    "main-4b": {
+      "kind": "sglang",
+      "backend": "ours",
+      "start": false,
+      "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-4B",
+      "host": "127.0.0.1",
+      "port": 8000,
+      "admin_url": "http://127.0.0.1:8000",
+      "session_scope": "application_continuation",
+      "component_id": "opencode-parent-qwen3-4b",
+      "thunderagent": {
+        "enabled": false
+      }
+    },
+    "subagent-1.7b": {
+      "kind": "sglang",
+      "backend": "ours",
+      "start": false,
+      "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-1.7B",
+      "host": "127.0.0.1",
+      "port": 8001,
+      "admin_url": "http://127.0.0.1:8001",
+      "session_scope": "application_continuation",
+      "component_id": "opencode-child-qwen3-1p7b",
+      "thunderagent": {
+        "enabled": false
+      }
+    }
+  },
+  "roles": {
+    "swe-lead": "main-4b",
+    "investigator": "subagent-1.7b",
+    "patch-planner": "subagent-1.7b",
+    "reviewer": "subagent-1.7b"
+  }
+}

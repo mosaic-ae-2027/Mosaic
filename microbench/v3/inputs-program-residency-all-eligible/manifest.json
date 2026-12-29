@@ -1,0 +1,49 @@
+{
+  "artifacts": {
+    "activation_cache.npz": {
+      "bytes": 1505822,
+      "path": "microbench/v3/inputs-program-residency-all-eligible/activation_cache.npz",
+      "sha256": "ac55422e86bb75966a8d4daefec3d2e5cf604483536e08fcc8cd8fbd529a399a"
+    },
+    "embeddings.npz": {
+      "bytes": 3653393,
+      "path": "microbench/v3/inputs-program-residency-all-eligible/embeddings.npz",
+      "sha256": "f3f55068bc44d05c0960cfa56c3a1bf88c156b4fe70d9083e33c7f052d2525d3"
+    },
+    "workloads.json": {
+      "bytes": 208009,
+      "path": "microbench/v3/inputs-program-residency-all-eligible/workloads.json",
+      "sha256": "83d5f64ae229dc7077190552f9a7ef5c3476a253d7b42aac5b3b0000cca3c275"
+    }
+  },
+  "embedding_shape": [
+    1514,
+    1024
+  ],
+  "newly_encoded_queries": 934,
+  "newly_probed_queries": 934,
+  "probe_shape": [
+    1514,
+    512
+  ],
+  "query_count": 1514,
+  "schema_version": "uam.faiss-program-residency-expanded-features.v1",
+  "selection_digest": "4fa693bb99469c4c057e2dc2075fb6afb8fd71fccad3d1fe60fd695b29fc1592",
+  "sources": {
+    "config": {
+      "path": "microbench/v3/config/experiment.json",
+      "sha256": "d80da86358d06b134394ef90c924e635ad8985e09ea94f26716a4b84e8695819"
+    },
+    "deep_research": {
+      "eligible_12_waves": 38,
+      "path": "data/traces/deep_research/records_success_trunc.json",
+      "sha256": "7ef0ef46c469d196e04abad491b698d22898b40776aac4ef9ba7e5af8fc921de"
+    },
+    "search_r1": {
+      "eligible_min_2_events": 243,
+      "path": "results/fcma-search-r1/fixed-rps-minus1-full-repaired-20260818_no_thinking/records.jsonl",
+      "sha256": "bed597014291ca7567eca7b0e8af3eaf23dbac9ca19111fe0f07f1a78daf24f8"
+    }
+  },
+  "valid": true
+}

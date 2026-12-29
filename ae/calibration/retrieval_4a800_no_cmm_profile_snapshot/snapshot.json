@@ -1,0 +1,22 @@
+{
+  "deployment_fingerprint": "b49513a90521deb47e2e57374ed8ce43d5c09a6fd79ccf87aefbadc93110f32b",
+  "profile_files": {
+    "component-510081b931b81f48.service-profile.json": {
+      "sha256": "1a52658d7d1071180a7a89b751a5dc6707469f88919f818021045627ac5c265f",
+      "size_bytes": 8836
+    },
+    "component-510081b931b81f48.transition-profile.json": {
+      "sha256": "a60f8be480a495e0ac081467d0c22e1d1ab1a1f1e687c53fec84836d201ad3bb",
+      "size_bytes": 1219
+    },
+    "component-87c2de5924ee7b22.service-profile.json": {
+      "sha256": "9fec754dbf65cafa38b2c5666512ec201657fd25639998432d64810f1dcf6e4b",
+      "size_bytes": 6191
+    },
+    "component-87c2de5924ee7b22.transition-profile.json": {
+      "sha256": "b92ba46482a5f3733a2978c08543447e8157d615f44194ef3e14c264088e4169",
+      "size_bytes": 1013
+    }
+  },
+  "schema_version": "ams.cmm-profile-snapshot.v1"
+}

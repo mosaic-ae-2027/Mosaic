@@ -1,0 +1,31 @@
+{
+  "log_dir": "../logs/opencode-agent-team-sglang",
+  "generated_endpoint_config": "../logs/opencode-agent-team-sglang/endpoints.json",
+  "engines": {
+    "qwen": {
+      "kind": "sglang",
+      "start": false,
+      "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-8B",
+      "host": "127.0.0.1",
+      "port": 8000,
+      "thunderagent": {
+        "enabled": true,
+        "port": 8010,
+        "extra_args": [
+          "--router",
+          "default"
+        ],
+        "backends": [
+          "http://127.0.0.1:8000"
+        ]
+      }
+    }
+  },
+  "roles": {
+    "swe-lead": "qwen",
+    "investigator": "qwen",
+    "patch-planner": "qwen",
+    "reviewer": "qwen"
+  }
+}

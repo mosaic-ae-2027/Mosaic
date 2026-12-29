@@ -1,0 +1,68 @@
+{
+  "artifacts": {
+    "component_config": {
+      "kind": "FILE",
+      "mtime_ns": 1787664284000000000,
+      "path": "/opt/mosaic-ae/Mosaic/orchestration/configs/retrieval_weight_components.json",
+      "sha256": "4b4bcc362a9b77001376c7f7f0aebd276dd86a68dc05b790722a332f758cb515",
+      "size_bytes": 1459
+    },
+    "corpus": {
+      "kind": "FILE",
+      "mtime_ns": 1775812598000000000,
+      "path": "/opt/mosaic-ae/data/wiki-25-corpus/wiki-25-chunk-256.jsonl",
+      "size_bytes": 19083842545
+    },
+    "embedder_model": {
+      "file_count": 46,
+      "kind": "DIRECTORY",
+      "manifest_sha256": "7f9bb9a42da2a2773758c216e5b62902d8cfce6e60933356ff107a1b01f26148",
+      "path": "/opt/mosaic-ae/models/multilingual-e5-large"
+    },
+    "execution_model": {
+      "file_count": 54,
+      "kind": "DIRECTORY",
+      "manifest_sha256": "d18afb21653e636dde8ed0d9a0cc8a9e810e8d6eb8697609370f2825c9fbf3e8",
+      "path": "/opt/mosaic-ae/models/Llama-3.3-70B-Instruct"
+    },
+    "vector_index": {
+      "kind": "FILE",
+      "mtime_ns": 1771078951000000000,
+      "path": "/opt/mosaic-ae/data/wiki-25-corpus/e5_IVF4096,Flat.index",
+      "size_bytes": 84564828499
+    }
+  },
+  "deployment_fingerprint": "1aa9447aa850074f186fb02401c9de930361dd0a09e3e017c5bdd1f24286d5e5",
+  "hardware": [
+    {
+      "driver": "580.126.20",
+      "logical_device_index": 0,
+      "product": "NVIDIA A800-SXM4-80GB"
+    },
+    {
+      "driver": "580.126.20",
+      "logical_device_index": 1,
+      "product": "NVIDIA A800-SXM4-80GB"
+    },
+    {
+      "driver": "580.126.20",
+      "logical_device_index": 2,
+      "product": "NVIDIA A800-SXM4-80GB"
+    },
+    {
+      "driver": "580.126.20",
+      "logical_device_index": 3,
+      "product": "NVIDIA A800-SXM4-80GB"
+    }
+  ],
+  "identities": {
+    "elastic_pool_budget_bytes": "39728447488",
+    "execution_mem_fraction_static": "0.90",
+    "faiss_serving_scope": "index",
+    "gpu_ids": "0,1,2,3",
+    "nprobe": "512",
+    "profile_namespace": "retrieval-profile-v1",
+    "tensor_parallel_size": "4"
+  },
+  "schema_version": "ams.cmm-profile-deployment.v1"
+}

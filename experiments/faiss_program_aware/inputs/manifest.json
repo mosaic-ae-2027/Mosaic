@@ -1,0 +1,154 @@
+{
+  "reason": "Native live scheduler uses batches <=4; source cache used a large BLAS batch with different boundary rounding.",
+  "nprobe": 512,
+  "batch_size": 4,
+  "queries": 1514,
+  "set_differences": [
+    {
+      "query": 18,
+      "old_only": [
+        604
+      ],
+      "new_only": [
+        3377
+      ]
+    },
+    {
+      "query": 56,
+      "old_only": [
+        2440
+      ],
+      "new_only": [
+        1401
+      ]
+    },
+    {
+      "query": 85,
+      "old_only": [
+        3248
+      ],
+      "new_only": [
+        3903
+      ]
+    },
+    {
+      "query": 86,
+      "old_only": [
+        3170
+      ],
+      "new_only": [
+        2439
+      ]
+    },
+    {
+      "query": 172,
+      "old_only": [
+        1210
+      ],
+      "new_only": [
+        3177
+      ]
+    },
+    {
+      "query": 763,
+      "old_only": [
+        196
+      ],
+      "new_only": [
+        1745
+      ]
+    },
+    {
+      "query": 781,
+      "old_only": [
+        3688
+      ],
+      "new_only": [
+        2254
+      ]
+    },
+    {
+      "query": 837,
+      "old_only": [
+        1299
+      ],
+      "new_only": [
+        51
+      ]
+    },
+    {
+      "query": 902,
+      "old_only": [
+        3065
+      ],
+      "new_only": [
+        1482
+      ]
+    },
+    {
+      "query": 924,
+      "old_only": [
+        1017
+      ],
+      "new_only": [
+        2957
+      ]
+    },
+    {
+      "query": 1067,
+      "old_only": [
+        3215
+      ],
+      "new_only": [
+        3212
+      ]
+    },
+    {
+      "query": 1079,
+      "old_only": [
+        247
+      ],
+      "new_only": [
+        3699
+      ]
+    },
+    {
+      "query": 1241,
+      "old_only": [
+        385
+      ],
+      "new_only": [
+        1645
+      ]
+    },
+    {
+      "query": 1325,
+      "old_only": [
+        1784
+      ],
+      "new_only": [
+        1020
+      ]
+    },
+    {
+      "query": 1328,
+      "old_only": [
+        1039
+      ],
+      "new_only": [
+        913
+      ]
+    },
+    {
+      "query": 1356,
+      "old_only": [
+        2946
+      ],
+      "new_only": [
+        1053
+      ]
+    }
+  ],
+  "source_sha256": "ac55422e86bb75966a8d4daefec3d2e5cf604483536e08fcc8cd8fbd529a399a",
+  "output_sha256": "b929ace6a43f552b56b5c5b30bcd35f72fb50c4cfe640c1426ff7f6b37c2e252"
+}

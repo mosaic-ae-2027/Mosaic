@@ -1,0 +1,194 @@
+{
+  "acceptance_gates": [
+    "EXACT_CMM_EXTENT_MATCH_AT_BOTH_ANCHORS",
+    "CMM_SCOPE_ATTRIBUTION_TERMINAL_FOR_TARGET_AND_FILLER",
+    "EXACT_ONE_SCOPED_TARGET_PLUS_AT_MOST_TWO_UNATTRIBUTED_TAIL_TOKENS",
+    "FRESH_SESSION_AND_CACHE_FLUSH_TERMINALS_FOR_EVERY_ARM",
+    "FORCED_DISCARD_RECLAIM_STRONG_CMM_TERMINAL",
+    "ORIGINAL_BUDGET_RESTORE_STRONG_CMM_TERMINAL_BEFORE_RECOVERY_RESUME",
+    "RESUME_REQUEST_TERMINAL_WITHOUT_TIMEOUT",
+    "PAIR_INPUT_DIGEST_MATCH_WITHIN_EACH_PAIR",
+    "NO_AGENT_TASK_OUTCOME_OR_GMM_POLICY_ACTION"
+  ],
+  "cell": {
+    "component_id": "opencode-child-qwen3-4b",
+    "extent_anchors": [
+      8192,
+      16384
+    ],
+    "extent_unit": "TOKENS",
+    "global_kv_budget_curve_required": false,
+    "matched_pairs_per_anchor": 2,
+    "recovery_class": "HOST_ELIGIBLE_WITH_DISCARD_FALLBACK",
+    "target_group_extent_values": [
+      8192,
+      16384
+    ],
+    "total_matched_pairs": 4
+  },
+  "cmm_recovery_class_contract": {
+    "authority": "COMPONENT_MEMORY_MANAGER",
+    "calibration_recovery_mechanism": "DISCARD_THEN_PREFIX_RECOMPUTE",
+    "calibration_upper_bounds_all_runtime_mechanisms": true,
+    "component_id": "opencode-child-qwen3-4b",
+    "contract_digest": "dd522971f1b69d2bf891c656a68e29a04b33b7131f5fcda6c034b9d696b0070d",
+    "extent_unit": "TOKENS",
+    "matched_probe_supported": true,
+    "monotone_non_decreasing_in_extent": true,
+    "monotonicity_scope": "MATCHED_FRESH_SESSION_FIXED_INPUT_SHAPE_AND_ISOLATED_RECOVERY",
+    "recovery_class": "HOST_ELIGIBLE_WITH_DISCARD_FALLBACK",
+    "recovery_mechanism": "HOST_RELOAD_WITH_DISCARD_PREFIX_RECOMPUTE_FALLBACK",
+    "runtime_recovery_mechanisms": [
+      "HOST_RELOAD",
+      "DISCARD_THEN_PREFIX_RECOMPUTE"
+    ],
+    "schema_version": "ame.cmm-recovery-class-contract.v2"
+  },
+  "confidence_family": {
+    "cell_allocation": "EQUAL_BONFERRONI_OVER_FIXED_PLAN_CELLS",
+    "cell_delta": 0.05,
+    "cell_keys": [
+      [
+        "opencode-child-qwen3-4b",
+        "HOST_ELIGIBLE_WITH_DISCARD_FALLBACK",
+        "TOKENS"
+      ]
+    ],
+    "family_delta": 0.05,
+    "family_digest": "3f1fccf99d1e9931253507cb28e2af48c5b754fa8caf80659abb84faecda33c3",
+    "family_id": "opencode-v14-qwen8b4b-child-recovery-design-20260811:recovery-round0",
+    "schema_version": "ame.recovery-confidence-family.v1",
+    "source_plan_digest": "0c8e00adaf84450b9b369649b0cf79514191457ea73c1c72b3ec8995d2f4c9c2",
+    "uses_task_outcome": false
+  },
+  "contract_digest": "85d22ac4bebcf4e786a2eb97433e636bd9b5c093440fda667a391b6c9125a28f",
+  "measurement_protocol": {
+    "actuation_scope": "CALIBRATION_CMM_ONLY_NOT_GMM_POLICY",
+    "anchor_authority": "CMM_REPORTED_PHYSICALLY_UNIQUE_TOKENS",
+    "anchor_mismatch_terminal": "INVALID_PAIR_NO_SUBSTITUTION",
+    "anchor_shape_binding": {
+      "authority_remains": "CMM_REPORTED_PHYSICALLY_UNIQUE_TOKENS",
+      "materialization_input_tokens": "ANCHOR_MINUS_TWO",
+      "materialization_output_tokens": 2,
+      "reason": "two generated tokens exercise the unfinished/decode continuation-ownership path used by agent calls; the completed radix group contains input plus those tokens"
+    },
+    "concurrent_agent_workload": false,
+    "gpu_count": 1,
+    "model": "/opt/mosaic-ae/models/Qwen3-4B",
+    "model_binding": "EXPLICIT_COMPONENT_LAUNCH_SPEC",
+    "model_output_used_as_task_outcome": false,
+    "prefix_cache_control": "fresh session plus component-cache flush before every arm",
+    "reclaim_pressure_control": {
+      "admissibility": "preview must still reclaim exactly one target-session group with the frozen anchor extent",
+      "filler_latency_used_by_estimand": false,
+      "included_in_pair_input_digest": true,
+      "input_tokens": 1022,
+      "kind": "PREFIX_DISTINCT_DETERMINISTIC_SESSION_FILLER_IN_BOTH_ARMS",
+      "order": "FILLER_THEN_TARGET_MATERIALIZATION_THEN_CMM_PREVIEW",
+      "output_tokens": 2,
+      "ownership_control": "fresh filler session gives target and filler the same CMM ownership-priority tier",
+      "purpose": "fill the mandatory first page before placing a sub-page target on a separately reclaimable page, without changing the CMM minimum positive budget"
+    },
+    "record_full_resume_latency_before_horizon_truncation": true,
+    "recovery_arm": "MATERIALIZE_THEN_FORCE_DISCARD_ONLY_CMM_RECLAIM_THEN_RESTORE_ORIGINAL_BUDGET_THEN_RESUME",
+    "recovery_budget_restore": {
+      "reason": "isolate reconstruction of discarded continuation state from service delay caused by executing the resume under an intentionally reduced capacity",
+      "restore_time_used_by_estimand": false,
+      "target": "ARM_INITIAL_BUDGET",
+      "terminal": "COMPONENT_OWNED_STRONG_BUDGET_TERMINAL",
+      "when": "AFTER_DISCARD_POST_STATE_BEFORE_TIMED_RESUME"
+    },
+    "request_terminal_timeout_seconds": 300.0,
+    "required_recovery_mechanism": "DISCARD_THEN_PREFIX_RECOMPUTE",
+    "resident_arm": "MATERIALIZE_THEN_RESUME_WITHOUT_BUDGET_SHRINK",
+    "runtime_capacity": {
+      "authority": "FROZEN_ANCHOR_PLUS_SESSION_HEADROOM",
+      "context_length": 32768,
+      "max_total_tokens": 32768
+    },
+    "state_stamp_scheduler_wakeup": {
+      "kind": "EMPTY_SESSION_OPEN_THEN_CLOSE",
+      "kv_state_created": false,
+      "purpose": "wake an idle scheduler so it services the already committed read-only state-stamp request at a safe point",
+      "submitted_tokens": 0
+    },
+    "unattributed_tail_control": {
+      "maximum_tokens": 2,
+      "physical_accounting": "CMM_OS_COLLATERAL_ONLY",
+      "pl_recovery_debt_accounting": "EXCLUDED",
+      "reason": "completed decode may leave a bounded unowned tail group; it changes physical reclaim accounting but has no live continuation owner",
+      "required_owner_scope_count": 0,
+      "target_resume_consumes_collateral": false
+    },
+    "why_forced_discard": "CMM declares discard-prefix-recompute as the upper mechanism for both host reload and fallback paths"
+  },
+  "os_recovery_objective_horizon": {
+    "authority": "OS_CONTROLLER",
+    "estimand": "EXPECTED_MIN_RECOVERY_DELAY_AND_CONTROL_HORIZON",
+    "horizon_seconds": 8.0,
+    "objective_state_digest": "4b438baa20ba1918c1cd1c4dabf96c3f319a05a45ce80eaf8ba5ab1b5c868d6e",
+    "schema_version": "ame.finite-horizon-recovery-objective.v1",
+    "uses_program_identity": false
+  },
+  "pair_plan": [
+    {
+      "arm_order": [
+        "FORCED_DISCARD_RECOVERY",
+        "RESIDENT"
+      ],
+      "extent_value": 8192,
+      "flush_component_cache_before_each_arm": true,
+      "fresh_backend_session_per_arm": true,
+      "identical_tokenized_prefix_and_resume_shape_within_pair": true,
+      "pair_id": "a8192-r0",
+      "pair_input_digest_frozen_at_materialization": true
+    },
+    {
+      "arm_order": [
+        "RESIDENT",
+        "FORCED_DISCARD_RECOVERY"
+      ],
+      "extent_value": 8192,
+      "flush_component_cache_before_each_arm": true,
+      "fresh_backend_session_per_arm": true,
+      "identical_tokenized_prefix_and_resume_shape_within_pair": true,
+      "pair_id": "a8192-r1",
+      "pair_input_digest_frozen_at_materialization": true
+    },
+    {
+      "arm_order": [
+        "RESIDENT",
+        "FORCED_DISCARD_RECOVERY"
+      ],
+      "extent_value": 16384,
+      "flush_component_cache_before_each_arm": true,
+      "fresh_backend_session_per_arm": true,
+      "identical_tokenized_prefix_and_resume_shape_within_pair": true,
+      "pair_id": "a16384-r0",
+      "pair_input_digest_frozen_at_materialization": true
+    },
+    {
+      "arm_order": [
+        "FORCED_DISCARD_RECOVERY",
+        "RESIDENT"
+      ],
+      "extent_value": 16384,
+      "flush_component_cache_before_each_arm": true,
+      "fresh_backend_session_per_arm": true,
+      "identical_tokenized_prefix_and_resume_shape_within_pair": true,
+      "pair_id": "a16384-r1",
+      "pair_input_digest_frozen_at_materialization": true
+    }
+  ],
+  "schema_version": "ame.exact-v2-recovery-probe-contract.v1",
+  "source_analysis": {
+    "calibration_request_digest": "0c8e00adaf84450b9b369649b0cf79514191457ea73c1c72b3ec8995d2f4c9c2",
+    "path": "ae/calibration/child-recovery-design-cut.json",
+    "run_id": "opencode-v14-qwen8b4b-child-recovery-design-20260811",
+    "sha256": "3dc0c8f65869c119a079dab736bf0ae36b8aabb3d3c01e082d9bed8305fb3a8e"
+  },
+  "status": "FROZEN_MINIMAL_CELL",
+  "stopping_rule": "RUN_EXACTLY_FOUR_MATCHED_PAIRS_THEN_COMPILE_ROUND0_INTERVAL; DO_NOT_ADD_PAIRS_UNLESS_THE_RESULTING_ACTION_REMAINS_AMBIGUOUS",
+  "uses_end_to_end_agent_task_outcome": false,
+  "valid": true
+}

@@ -1,0 +1,151 @@
+{
+  "schema_version": "uam.faiss-convergence-microbench.v3",
+  "status": "frozen_before_execution",
+  "paper_performance_evidence": false,
+  "hardware": {
+    "cuda_visible_devices": [0, 1, 2, 3],
+    "gpu_count": 4,
+    "expected_gpu_name": "NVIDIA A800-SXM4-80GB"
+  },
+  "artifacts": {
+    "index_path": "/opt/mosaic-ae/data/wiki-25-corpus/e5_IVF4096,Flat.index",
+    "corpus_path": "/opt/mosaic-ae/data/wiki-25-corpus/wiki-25-chunk-256.jsonl",
+    "model_path": "/opt/mosaic-ae/models/multilingual-e5-large",
+    "search_r1_trace": "../../../results/fcma-search-r1/fixed-rps-minus1-full-repaired-20260818_no_thinking/records.jsonl",
+    "deep_research_trace": "data/traces/deep_research/records_success_trunc.json"
+  },
+  "trace_selection": {
+    "cycles": 6,
+    "stationary_replay_period": 3,
+    "search_r1": {
+      "selection_order": "request_index_then_question_id",
+      "minimum_queries_per_program": 3,
+      "training_programs": 24,
+      "programs_per_cycle": 8,
+      "heldout_programs": 6,
+      "high_phase_queries_per_program": 1,
+      "low_phase_queries_per_program": 1
+    },
+    "deep_research": {
+      "selection_order": "source_order",
+      "training_programs": 12,
+      "programs_per_cycle": 4,
+      "heldout_programs": 4,
+      "waves_per_program": 12,
+      "high_phase_waves": [0, 1, 2, 3],
+      "low_phase_waves": [4, 5, 6, 7],
+      "post_expand_waves": [8, 9, 10, 11]
+    }
+  },
+  "initial_layout": {
+    "selection": "deterministic_sha256_rank_without_workload_outcomes",
+    "seed": "uam-faiss-convergence-v3-canonical-layout",
+    "fill_fraction": 0.9
+  },
+  "budget": {
+    "high_aggregate_gib": 40,
+    "low_aggregate_gib": 24,
+    "high_per_device_gib": 10,
+    "low_per_device_gib": 6,
+    "rebalance_fill_fraction": 0.9,
+    "rebalance_reserve_bytes": 0,
+    "negligible_fragmentation_fraction": 0.000001
+  },
+  "runtime": {
+    "python": "/usr/bin/python3",
+    "gpu_devices": [0, 1, 2, 3],
+    "gpu_shard": true,
+    "gpu_shard_type": 5,
+    "gpu_common_ivf_quantizer": true,
+    "gpu_pool_chunk_size_bytes": 0,
+    "gpu_temp_memory_bytes": 1073741824,
+    "nprobe": 512,
+    "topk": 5,
+    "larger_topk": 30,
+    "retrieval_batch_size": 4,
+    "async_scheduler_type": "fifo",
+    "async_max_batch_size": 4,
+    "async_max_wait_ms": 10,
+    "async_step_interval_ms": 5,
+    "async_idle_sleep_s": 0.005,
+    "async_queue_size": 4096,
+    "gpu_miss_policy": "cpu_offload",
+    "gpu_no_copy_evict": true,
+    "gpu_ivf_placement_strategy": "none",
+    "eviction_policy": "lfu",
+    "activation_decay_interval": 64,
+    "stable_swap_enabled": false,
+    "cpu_offload_omp_threads_per_shard": 1,
+    "cpu_offload_shard_threaded": true,
+    "cpu_offload_fastpath_enabled": true,
+    "cpu_offload_external_parallel_mode": 2,
+    "cpu_offload_min_gpu_probe_fraction": 0.0,
+    "cpu_offload_compact_mixed_enabled": true,
+    "cpu_offload_overlap_mixed_enabled": true,
+    "cpu_offload_scratch_enabled": true,
+    "use_rwlock": false
+  },
+  "arms": {
+    "ours_program_aware": "capacity transition plus equal-fill Program-aware unified-score IVF migration",
+    "ours_program_aware_v2": "capacity transition plus equal-fill active-Program soft-score IVF migration with a 90% LFU core",
+    "ours_lfu": "capacity transition plus equal-fill LFU hot-IVF rebalance",
+    "naive_lru": "capacity transition plus equal-fill LRU IVF rebalance",
+    "resize_only": "capacity transition only; no proactive IVF refill"
+  },
+  "program_aware_policy": {
+    "scheduling_strategy": "ours",
+    "cluster_policy_type": "session_aware_unified_score",
+    "enable_cross_session_hot": true,
+    "enable_session_clustering": true,
+    "global_popularity_params": {
+      "decay": 0.95,
+      "refresh_interval": 50,
+      "hot_percentile": 0.95,
+      "prune_below": 0.1
+    },
+    "session_clustering_params": {
+      "k": 8,
+      "min_jaccard_new_cluster": 0.1,
+      "centroid_max_size": 1024,
+      "group_top_k": 64
+    },
+    "unified_score_params": {
+      "alpha_lfu": 0.6,
+      "beta_protect": 0.2,
+      "gamma_hint": 0.2
+    },
+    "ours_ipc_enabled": false,
+    "ours_nprobe_minibatch": 128,
+    "ours_reorder_enabled": true,
+    "ours_history_max_entries": 2048,
+    "ours_residency_tracking_enabled": true
+  },
+  "program_aware_v2_policy": {
+    "scheduling_strategy": "ours",
+    "cluster_policy_type": "active_program_soft_score",
+    "enable_cross_session_hot": false,
+    "enable_session_clustering": false,
+    "session_footprint_params": {
+      "ewma_alpha": 0.3,
+      "idle_timeout_s": 60.0,
+      "top_k_per_session": 32
+    },
+    "active_program_score_params": {
+      "lfu_weight": 0.9,
+      "program_weight": 0.1,
+      "hint_weight": 0.0,
+      "global_core_fraction": 0.9
+    },
+    "ours_ipc_enabled": false,
+    "ours_nprobe_minibatch": 128,
+    "ours_reorder_enabled": true,
+    "ours_history_max_entries": 2048,
+    "ours_residency_tracking_enabled": true
+  },
+  "convergence": {
+    "coverage_delta_pp": 1.0,
+    "layout_jaccard": 0.9,
+    "required_consecutive_intervals": 2
+  },
+  "replicates": 2
+}

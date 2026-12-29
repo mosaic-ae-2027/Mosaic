@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Isolated Prism kvarbiter launcher: imports from PRISM_KVCACHED_DIR without
+# overwriting Mosaic's editable kvcached installation in SGLANG_PYTHON.
+set -euo pipefail
+if [[ -z "${PRISM_KVCACHED_DIR:-}" ]]; then
+  if [[ -d "/opt/mosaic-ae/baselines/prism-kvcached" ]]; then
+    PRISM_KVCACHED_DIR="/opt/mosaic-ae/baselines/prism-kvcached"
+  else
+    PRISM_KVCACHED_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/../prism-kvcached"
+  fi
+fi
+SGLANG_PYTHON="${SGLANG_PYTHON:-/usr/bin/python3.12}"
+export PYTHONPATH="${PRISM_KVCACHED_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+exec "${SGLANG_PYTHON}" -c 'from kvcached.cli.kvarbiter import main; raise SystemExit(main())' "$@"

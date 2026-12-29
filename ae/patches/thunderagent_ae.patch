@@ -1,0 +1,170 @@
+diff --git a/ThunderAgent/app.py b/ThunderAgent/app.py
+index de2cfa1..b584ec4 100644
+--- a/ThunderAgent/app.py
++++ b/ThunderAgent/app.py
+@@ -53,9 +53,8 @@ def get_program_id(payload: Dict[str, Any]) -> str:
+     return "default"
+ 
+ 
+-@app.post("/v1/chat/completions")
+-async def chat_completions(request: Request):
+-    """Handle chat completions request."""
++async def _handle_completions_request(request: Request, api_path: str):
++    """Handle OpenAI-compatible completions requests."""
+     try:
+         payload = await request.json()
+     except Exception as exc:
+@@ -106,7 +105,9 @@ async def chat_completions(request: Request):
+     # Forward to vLLM (sticky unless rescheduled from the global paused pool)
+     # Pass profile callbacks for token timing
+     return await router.proxy_request(
+-        backend, payload,
++        backend,
++        payload,
++        api_path=api_path,
+         on_usage=on_usage,
+         on_first_token=program_state.profile.on_first_token if program_state.profile else None,
+         on_token=program_state.profile.on_token if program_state.profile else None,
+@@ -114,6 +115,18 @@ async def chat_completions(request: Request):
+     )
+ 
+ 
++@app.post("/v1/chat/completions")
++async def chat_completions(request: Request):
++    """Handle chat completions request."""
++    return await _handle_completions_request(request, "/v1/chat/completions")
++
++
++@app.post("/v1/completions")
++async def completions(request: Request):
++    """Handle text completions request."""
++    return await _handle_completions_request(request, "/v1/completions")
++
++
+ @app.get("/programs")
+ async def list_programs():
+     """List all programs (includes profile data if profiling enabled)."""
+diff --git a/ThunderAgent/backend/state.py b/ThunderAgent/backend/state.py
+index 07219fb..07029dd 100644
+--- a/ThunderAgent/backend/state.py
++++ b/ThunderAgent/backend/state.py
+@@ -62,11 +62,21 @@ class BackendState:
+ 
+     @property
+     def completions_url(self) -> str:
+-        """Chat completions API endpoint."""
++        """Default chat completions API endpoint."""
+         base = self.url.rstrip("/")
+         if not base.endswith("/v1"):
+             base = f"{base}/v1"
+         return f"{base}/chat/completions"
++
++    def request_url(self, api_path: str = "/v1/chat/completions") -> str:
++        """Return the backend URL for an OpenAI-compatible API path."""
++        normalized_path = api_path if api_path.startswith("/") else f"/{api_path}"
++        base = self.url.rstrip("/")
++        if not base.endswith("/v1"):
++            base = f"{base}/v1"
++        if normalized_path.startswith("/v1/"):
++            normalized_path = normalized_path[len("/v1") :]
++        return f"{base}{normalized_path}"
+     
+     # Delegate to metrics_client
+     @property
+diff --git a/ThunderAgent/scheduler/router.py b/ThunderAgent/scheduler/router.py
+index 35dc669..c9b4fd6 100644
+--- a/ThunderAgent/scheduler/router.py
++++ b/ThunderAgent/scheduler/router.py
+@@ -920,6 +920,7 @@ class MultiBackendRouter:
+         backend: BackendState,
+         payload: Dict[str, Any],
+         *,
++        api_path: str = "/v1/chat/completions",
+         on_usage: Callable[[int, Optional[int], Optional[int], Optional[int]], Awaitable[None]] | None = None,
+         on_first_token: Callable[[], None] | None = None,
+         on_token: Callable[[], None] | None = None,
+@@ -935,7 +936,7 @@ class MultiBackendRouter:
+             on_token: Callback for each token (streaming only)
+             on_token_progress: Callback with delta token count at intervals (streaming only)
+         """
+-        url = backend.completions_url
++        url = backend.request_url(api_path)
+         
+         if payload.get("stream"):
+             return await forward_streaming_request(
+diff --git a/tests/test_router_paths.py b/tests/test_router_paths.py
+new file mode 100644
+index 0000000..5bee31d
+--- /dev/null
++++ b/tests/test_router_paths.py
+@@ -0,0 +1,70 @@
++import unittest
++from unittest.mock import AsyncMock, patch
++
++from ThunderAgent.backend.state import BackendState
++from ThunderAgent.scheduler.router import MultiBackendRouter
++from ThunderAgent.scheduler.vllm_request_processor import remove_program_id
++
++
++class BackendStatePathTest(unittest.TestCase):
++    def test_request_url_supports_chat_and_text_completions(self):
++        backend = BackendState("http://localhost:8000")
++
++        self.assertEqual(
++            backend.request_url("/v1/chat/completions"),
++            "http://localhost:8000/v1/chat/completions",
++        )
++        self.assertEqual(
++            backend.request_url("/v1/completions"),
++            "http://localhost:8000/v1/completions",
++        )
++
++    def test_remove_program_id_preserves_other_extra_body_fields(self):
++        payload = {
++            "prompt": "hello",
++            "extra_body": {
++                "program_id": "bfcl:test",
++                "regex": "^hello$",
++                "guided_grammar": 'root ::= "hello"',
++            },
++        }
++
++        stripped = remove_program_id(payload)
++
++        self.assertEqual(
++            stripped,
++            {
++                "prompt": "hello",
++                "extra_body": {
++                    "regex": "^hello$",
++                    "guided_grammar": 'root ::= "hello"',
++                },
++            },
++        )
++
++
++class RouterProxyPathTest(unittest.IsolatedAsyncioTestCase):
++    async def test_proxy_request_uses_requested_api_path(self):
++        router = MultiBackendRouter("http://localhost:8000", scheduling_enabled=False)
++        backend = router.get_default_backend()
++
++        with patch(
++            "ThunderAgent.scheduler.router.forward_non_streaming_request",
++            new=AsyncMock(return_value="ok"),
++        ) as mock_forward:
++            result = await router.proxy_request(
++                backend,
++                {"prompt": "hello"},
++                api_path="/v1/completions",
++            )
++
++        self.assertEqual(result, "ok")
++        self.assertEqual(mock_forward.await_count, 1)
++        self.assertEqual(
++            mock_forward.await_args.args[1], "http://localhost:8000/v1/completions"
++        )
++        await router.client.aclose()
++
++
++if __name__ == "__main__":
++    unittest.main()

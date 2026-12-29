@@ -1,0 +1,50 @@
+{
+  "log_dir": "../logs/opencode-agent-team-qwen-8b-4b",
+  "generated_endpoint_config": "../logs/opencode-agent-team-qwen-8b-4b/endpoints.json",
+  "engines": {
+    "main-8b": {
+      "kind": "sglang",
+      "start": false,
+      "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-8B",
+      "host": "127.0.0.1",
+      "port": 8000,
+      "thunderagent": {
+        "enabled": true,
+        "port": 8010,
+        "extra_args": [
+          "--router",
+          "default"
+        ],
+        "backends": [
+          "http://127.0.0.1:8000"
+        ]
+      }
+    },
+    "subagent-4b": {
+      "kind": "sglang",
+      "start": false,
+      "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-4B",
+      "host": "127.0.0.1",
+      "port": 8001,
+      "thunderagent": {
+        "enabled": true,
+        "port": 8011,
+        "extra_args": [
+          "--router",
+          "default"
+        ],
+        "backends": [
+          "http://127.0.0.1:8001"
+        ]
+      }
+    }
+  },
+  "roles": {
+    "swe-lead": "main-8b",
+    "investigator": "subagent-4b",
+    "patch-planner": "subagent-4b",
+    "reviewer": "subagent-4b"
+  }
+}

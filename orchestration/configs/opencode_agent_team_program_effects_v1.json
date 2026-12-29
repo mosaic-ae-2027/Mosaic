@@ -1,0 +1,22 @@
+{
+  "schema_version": "ame.program-effects.v1",
+  "program": "opencode-agent-team",
+  "effects": [
+    {
+      "op": "MAY_CALL",
+      "source_role": "swe-lead",
+      "target_roles": [
+        "investigator",
+        "patch-planner",
+        "reviewer"
+      ]
+    }
+  ],
+  "semantics": {
+    "branch_probability": null,
+    "remaining_call_count": null,
+    "future_request_shape": null,
+    "effect_lifetime": "WHILE_SOURCE_CONTINUATION_IS_LIVE"
+  }
+}
+

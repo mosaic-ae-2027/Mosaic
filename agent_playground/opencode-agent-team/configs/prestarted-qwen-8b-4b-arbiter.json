@@ -1,0 +1,38 @@
+{
+  "log_dir": "../logs/opencode-agent-team-prism-qwen-8b-4b",
+  "generated_endpoint_config": "../logs/opencode-agent-team-prism-qwen-8b-4b/endpoints.json",
+  "engines": {
+    "main-8b": {
+      "kind": "sglang",
+      "start": false,
+      "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-8B",
+      "host": "127.0.0.1",
+      "port": 8000,
+      "health_url": "http://127.0.0.1:8000/get_model_info"
+    },
+    "subagent-4b": {
+      "kind": "sglang",
+      "start": false,
+      "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-4B",
+      "host": "127.0.0.1",
+      "port": 8001,
+      "health_url": "http://127.0.0.1:8001/get_model_info"
+    }
+  },
+  "arbiters": {
+    "gpu0": {
+      "port": 9000,
+      "gpu_key": "gpu0",
+      "engines": ["main-8b", "subagent-4b"],
+      "config": "arbiter-gpu0-qwen-8b-4b.json"
+    }
+  },
+  "roles": {
+    "swe-lead": "main-8b",
+    "investigator": "subagent-4b",
+    "patch-planner": "subagent-4b",
+    "reviewer": "subagent-4b"
+  }
+}

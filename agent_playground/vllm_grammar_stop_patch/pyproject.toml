@@ -1,0 +1,15 @@
+[project]
+name = "vllm-grammar-stop-patch"
+version = "0.1.0"
+description = "vLLM plugin: auto-stop generation when structured output grammar is terminated"
+requires-python = ">=3.9"
+dependencies = [
+    "xgrammar == 0.1.29",
+]
+
+[project.entry-points."vllm.general_plugins"]
+grammar_stop = "vllm_grammar_stop_patch:apply_patch"
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"

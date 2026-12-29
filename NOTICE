@@ -1,0 +1,77 @@
+Mosaic: Bridging the Semantic Gap between LLM Agent Programs and GPU Memory Management
+Copyright 2026-2027 The Mosaic Authors
+
+Mosaic's original components (`ae/`, `ams/`, `cmm/`, `gmm/`, `infuma/`,
+`embedder/`, `orchestration/`, `microbench/`, `experiments/`, and `scripts/`)
+are licensed under the Apache License, Version 2.0 (see `LICENSE`).
+
+================================================================================
+Third-Party Software Notices and Modification Disclosures
+================================================================================
+
+This repository bundles modified open-source subtrees and compatibility patches
+for local memory management integration and ASPLOS '27 Artifact Evaluation.
+Each third-party directory retains its original upstream copyright notices and
+license text in its respective subdirectory:
+
+1. kvcached (`kvcached/`, and `ae/patches/prism_kvcached_v0.1.5_arbiter.patch`)
+   - Upstream: https://github.com/ovg-project/kvcached
+   - Copyright: Copyright contributors to the kvcached project
+   - License: Apache License 2.0 (`kvcached/LICENSE`)
+   - Modifications by The Mosaic Authors: Added SGLang v0.5.9 liveness-anchored
+     session scheduling, hierarchical CPU/GPU KV eviction hooks, ServingInfo
+     shared-memory telemetry, and GMM elastic resize integration; added
+     `ae/patches/prism_kvcached_v0.1.5_arbiter.patch` for Prism (`v0.1.5`)
+     SGLang v0.5.9 compatibility.
+
+2. FAISS (`faiss/`)
+   - Upstream: https://github.com/facebookresearch/faiss
+   - Copyright: Copyright (c) Meta Platforms, Inc. and affiliates (Facebook, Inc.)
+   - License: MIT License (`faiss/LICENSE`)
+   - Modifications by The Mosaic Authors: Added CUDA VMM / IPC elastic GPU memory
+     pool management, program-aware IVF list residency and V-score eviction, and
+     GMM shared-memory / RPC connectors.
+
+3. Search-R1 (`agent_playground/Search-R1/`)
+   - Upstream: https://github.com/PeterGriffinJin/Search-R1 (built on verl)
+   - Copyright: Search-R1 contributors; Copyright 2023-2024 Bytedance Ltd. and/or
+     its affiliates (see `agent_playground/Search-R1/Notice.txt`)
+   - License: Apache License 2.0 (`agent_playground/Search-R1/LICENSE` and
+     `agent_playground/Search-R1/Notice.txt`)
+   - Modifications by The Mosaic Authors: Added deterministic trace replay,
+     AMS session lifecycle annotations, and split embedder/IVF client hooks.
+
+4. BrowseComp-Plus (`agent_playground/BrowseComp-Plus/`)
+   - Upstream: https://github.com/texttron/BrowseComp-Plus
+   - Copyright: Copyright (c) 2025 texttron
+   - License: MIT License (`agent_playground/BrowseComp-Plus/LICENSE`)
+   - Modifications by The Mosaic Authors: Added multi-turn Deep Research trace
+     replay client, AMS session annotations, and local E5-IVF HTTP search adapter.
+
+5. Gorilla / Berkeley Function-Calling Leaderboard (`agent_playground/gorilla/`)
+   - Upstream: https://github.com/ShishirPatil/gorilla
+   - Copyright: Gorilla / BFCL contributors
+   - License: Apache License 2.0 (`agent_playground/gorilla/LICENSE`)
+   - Modifications by The Mosaic Authors: Added deterministic arrival-rate trace
+     replay hooks and local SGLang / vLLM / ThunderAgent endpoint adapters.
+
+6. mini-swe-agent (`agent_playground/mini-swe-agent/`)
+   - Upstream: https://github.com/SWE-agent/mini-swe-agent
+   - Copyright: Copyright (c) 2025 Kilian A. Lieret and Carlos E. Jimenez
+   - License: MIT License (`agent_playground/mini-swe-agent/LICENSE.md`)
+   - Modifications by The Mosaic Authors: Added deterministic trajectory replay
+     environment (`replay_mock.py`) with recorded per-step tool timings and
+     AMS/SGLang session lifecycle hooks.
+
+7. OpenCode Multi-Agent Harness & vLLM Grammar Stop Patch
+   (`agent_playground/opencode-agent-team/`, `agent_playground/vllm_grammar_stop_patch/`)
+   - Copyright: Copyright 2026-2027 The Mosaic Authors
+   - License: Apache License 2.0 (`LICENSE`)
+   - Description: Multi-agent SWE-bench driver (`opencode-agent-team`) and
+     lightweight vLLM v0.16 EBNF grammar stop-token compatibility plugin.
+
+8. ThunderAgent AE Compatibility Patch (`ae/patches/thunderagent_ae.patch`)
+   - Upstream: https://github.com/ThunderAgent-org/ThunderAgent (commit `aebad64`)
+   - License: Apache License 2.0
+   - Modifications by The Mosaic Authors: Compatibility patch file for SGLang
+     v0.5.9 / vLLM v0.16 metrics parsing and BFCL / SWE-bench request routing.

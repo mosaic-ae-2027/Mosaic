@@ -1,0 +1,24 @@
+{
+  "log_dir": "../logs/opencode-agent-team-direct",
+  "generated_endpoint_config": "../logs/opencode-agent-team-direct/endpoints.json",
+  "engines": {
+    "main-4b": {
+      "kind": "sglang", "start": false, "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-4B",
+      "host": "127.0.0.1", "port": 8000,
+      "health_url": "http://127.0.0.1:8000/get_model_info"
+    },
+    "subagent-1.7b": {
+      "kind": "sglang", "start": false, "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-1.7B",
+      "host": "127.0.0.1", "port": 8001,
+      "health_url": "http://127.0.0.1:8001/get_model_info"
+    }
+  },
+  "roles": {
+    "swe-lead": "main-4b",
+    "investigator": "subagent-1.7b",
+    "patch-planner": "subagent-1.7b",
+    "reviewer": "subagent-1.7b"
+  }
+}

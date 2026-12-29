@@ -1,0 +1,43 @@
+{
+  "log_dir": "../logs/opencode-agent-team-arbitration",
+  "generated_endpoint_config": "../logs/opencode-agent-team-arbitration/endpoints.json",
+  "_comment": "Reproduces Prism §6.2 Slack-Aware Request Arbitration. The 8B lead and the shared 4B subagent engine are each fronted by a standalone kvcached `kvarbiter` proxy (launched like ThunderAgent). The three subagent roles share one arbiter (gpu_key=subagent-4b) so their requests are arbitrated by a single slack-aware per-GPU queue. Requires `kvarbiter` on PATH (pip install -e ../../kvcached[arbiter]).",
+  "engines": {
+    "main-8b": {
+      "kind": "sglang",
+      "start": false,
+      "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-8B",
+      "host": "127.0.0.1",
+      "port": 8000,
+      "arbiter": {
+        "enabled": true,
+        "port": 9300,
+        "gpu_key": "main-8b",
+        "backends": ["http://127.0.0.1:8000/v1"],
+        "config": "arbiter-main-8b.json"
+      }
+    },
+    "subagent-4b": {
+      "kind": "sglang",
+      "start": false,
+      "check_health": true,
+      "served_model_name": "/opt/mosaic-ae/models/Qwen3-4B",
+      "host": "127.0.0.1",
+      "port": 8001,
+      "arbiter": {
+        "enabled": true,
+        "port": 9301,
+        "gpu_key": "subagent-4b",
+        "backends": ["http://127.0.0.1:8001/v1"],
+        "config": "arbiter-subagent-4b.json"
+      }
+    }
+  },
+  "roles": {
+    "swe-lead": "main-8b",
+    "investigator": "subagent-4b",
+    "patch-planner": "subagent-4b",
+    "reviewer": "subagent-4b"
+  }
+}

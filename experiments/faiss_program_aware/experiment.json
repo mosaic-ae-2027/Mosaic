@@ -1,0 +1,65 @@
+{
+  "schema": "faiss-program-information-microbench.v1",
+  "seed": 20260905,
+  "source": "microbench/v3/inputs-program-residency-all-eligible",
+  "legacy_microbench": "microbench",
+  "budgets_gib": [
+    10,
+    20
+  ],
+  "interference_requests": [
+    0,
+    64,
+    256
+  ],
+  "history_candidates": [
+    "lfu32",
+    "lfu64",
+    "lfu256",
+    "lfu0",
+    "window64",
+    "window256",
+    "lru"
+  ],
+  "arms": [
+    "history",
+    "session",
+    "program",
+    "wrong_program"
+  ],
+  "lfu_core_fraction": 0.7,
+  "history_weight": 0.9,
+  "program_weight": 0.1,
+  "footprint_alpha": 0.3,
+  "payload_fill_fraction": 0.9,
+  "migration_cap_gib": 2,
+  "gpu_count": 4,
+  "pinned_threshold_mib": 64,
+  "nprobe": 512,
+  "topk": 5,
+  "prefix_events": {
+    "search_r1": 1,
+    "deep_research": 4
+  },
+  "bootstrap_repetitions": 10000,
+  "live": {
+    "budget_gib": 20,
+    "interference_requests": 64,
+    "test_pairs_per_workload": 6,
+    "replicates": 3,
+    "arms": [
+      "history",
+      "session",
+      "program"
+    ],
+    "batch_size": 4,
+    "unloaded_requests_per_episode": 16,
+    "open_loop_requests_per_episode": 300,
+    "load_fraction": 0.6,
+    "selection": "first six test pairs in seeded hash order, never selected by future outcomes",
+    "budget_selection": "20 GiB and K=64 fixed before reading new experiment outcomes; use no test-based winner selection",
+    "cpu_offload_omp_threads_per_shard": 4
+  },
+  "scope": "Controlled continuation forks on real query prefixes/suffixes. Liveness is supplied by the experimental fork driver, not claimed to be a captured production AMS trace. No target full-sequence replay in learning. Frozen-layout repeated timing does not add independent semantic samples.",
+  "activation_cache": "experiments/faiss_program_aware/inputs/activation_runtime_batch4.npz"
+}

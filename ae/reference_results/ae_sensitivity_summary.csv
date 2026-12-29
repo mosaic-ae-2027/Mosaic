@@ -1,0 +1,14 @@
+workload,setting,throughput_task_s,norm_throughput,run_dir
+search_r1,IVF=1%_Emb=CPU,1.1198738861342126,1.0079909248417305,sens-ref-1_cpu-burst
+search_r1,IVF=20%_Emb=CPU,1.1162223261766537,1.004704180374958,sens-ref-20_cpu-burst
+search_r1,IVF=45%_Emb=CPU,1.1216298188399,1.0095714280161332,sens-ref-45_cpu-burst
+search_r1,IVF=90%_Emb=CPU,1.0380116071269996,0.9343072401448957,sens-ref-90_cpu-burst
+search_r1,IVF=1%_Emb=GPU,1.1033872850545234,0.9931514465079881,sens-ref-1_gpu-burst
+search_r1,IVF=20%_Emb=GPU,1.0872945290959792,0.9786664655090106,sens-ref-20_gpu-burst
+search_r1,IVF=45%_Emb=GPU,1.1039567513827417,0.9936640193056524,sens-ref-45_gpu-burst
+search_r1,IVF=90%_Emb=GPU,1.0656693784137576,0.9592018133674551,sens-ref-90_gpu-burst
+opencode,1:8 (5:40 GiB),0.011268089611332278,0.9838807167207995,sens-ref-p5-c40-burst
+opencode,1:2 (15:30 GiB),0.011225523203293515,0.9801640025754584,sens-ref-p15-c30-burst
+opencode,1:1 (22.5:22.5 GiB),0.011452698909363703,1.0,full-ref-mosaic-burst
+opencode,2:1 (30:15 GiB),0.011694290821950254,1.0210947580564635,sens-ref-p30-c15-burst
+opencode,8:1 (40:5 GiB),0.011853490637444408,1.0349953955179088,sens-ref-p40-c5-burst

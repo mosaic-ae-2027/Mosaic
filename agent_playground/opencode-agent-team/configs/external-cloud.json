@@ -1,0 +1,24 @@
+{
+  "log_dir": "../logs/opencode-agent-team",
+  "generated_endpoint_config": "../logs/opencode-agent-team/endpoints.json",
+  "engines": {
+    "main": {
+      "kind": "external",
+      "served_model_name": "deepseek-v4-pro",
+      "base_url": "https://api.example.com/maas/v1",
+      "backend": "openai"
+    },
+    "subagent": {
+      "kind": "external",
+      "served_model_name": "deepseek-v4-flash",
+      "base_url": "https://api.example.com/maas/v1",
+      "backend": "openai"
+    }
+  },
+  "roles": {
+    "swe-lead": "main",
+    "investigator": "subagent",
+    "patch-planner": "subagent",
+    "reviewer": "subagent"
+  }
+}

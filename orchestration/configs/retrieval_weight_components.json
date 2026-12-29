@@ -1,0 +1,43 @@
+{
+  "schema_version": "ame.shared-weight-cmm-deployment.v1",
+  "components": [
+    {
+      "component_instance_id": "embedder",
+      "summary_base_url": "unix:/tmp/embedder/embed.sock",
+      "summary_path": "/cmm/summary",
+      "readiness_path": "/cmm/readiness",
+      "profile": {
+        "physical_rate_lower": 0.05,
+        "physical_rate_upper": 256.0,
+        "service_horizon_seconds": 30.0,
+        "cold_setup_upper_seconds": 0.2,
+        "cold_unit_upper_seconds": 0.05,
+        "readiness_delay_lower_seconds": 0.0,
+        "readiness_delay_upper_seconds": 0.0,
+        "minimum_rate_samples": 2,
+        "maximum_recent_samples": 32,
+        "minimum_transition_observations": 2,
+        "maximum_recent_transitions": 32
+      }
+    },
+    {
+      "component_instance_id": "vector-index",
+      "summary_base_url": "http://127.0.0.1:8011",
+      "summary_path": "/api/v1/admin/cmm_weight_summary",
+      "readiness_path": "/api/v1/admin/cmm_readiness",
+      "profile": {
+        "physical_rate_lower": 0.05,
+        "physical_rate_upper": 1024.0,
+        "service_horizon_seconds": 30.0,
+        "cold_setup_upper_seconds": 0.1,
+        "cold_unit_upper_seconds": 0.002,
+        "readiness_delay_lower_seconds": 0.0,
+        "readiness_delay_upper_seconds": 0.0,
+        "minimum_rate_samples": 2,
+        "maximum_recent_samples": 32,
+        "minimum_transition_observations": 2,
+        "maximum_recent_transitions": 32
+      }
+    }
+  ]
+}

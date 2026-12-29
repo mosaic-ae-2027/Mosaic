@@ -1,0 +1,18 @@
+{
+  "_comment": "kvarbiter config for the 8B lead GPU.",
+  "concurrency_cap": 4,
+  "chars_per_token": 4.0,
+  "auto_calibrate": true,
+  "ema_alpha": 0.2,
+  "max_wait_s": 600.0,
+  "default": {
+    "ttft_slo_s": 8.0,
+    "prefill_speed_tok_s": 3000.0
+  },
+  "models": {
+    "/opt/mosaic-ae/models/Qwen3-8B": {
+      "ttft_slo_s": 8.0,
+      "prefill_speed_tok_s": 3000.0
+    }
+  }
+}

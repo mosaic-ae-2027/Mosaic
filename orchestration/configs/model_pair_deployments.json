@@ -1,0 +1,27 @@
+{
+  "schema_version": "ours.model-pair-deployments.v1",
+  "deployments": [
+    {
+      "parent_config_sha256": "e73c3664ca09b10a673fef0c22e8a6b456201d49bd4713c9691f775720e8857a",
+      "child_config_sha256": "8ba006f74fecfaaeb392872a60f4a480e7ec9860153d2e1b769ec81f9a147f8a",
+      "engine_config": "agent_playground/opencode-agent-team/configs/prestarted-qwen-14b-4b.json",
+      "default_pool_gib": 36
+    },
+    {
+      "parent_config_sha256": "f7c4eadfbbf522470667b797a3c89be2524832d2d599797248dc304fff447c30",
+      "child_config_sha256": "8ba006f74fecfaaeb392872a60f4a480e7ec9860153d2e1b769ec81f9a147f8a",
+      "engine_config": "agent_playground/opencode-agent-team/configs/prestarted-qwen-8b-4b-ame.json",
+      "default_pool_gib": 45,
+      "parent_recovery_profile": "ae/calibration/opencode_parent_recovery_profile.json",
+      "child_recovery_profile": "ae/calibration/opencode_child_recovery_profile.json"
+    },
+    {
+      "parent_config_sha256": "8ba006f74fecfaaeb392872a60f4a480e7ec9860153d2e1b769ec81f9a147f8a",
+      "child_config_sha256": "1ddb5b89ebc90dcb417a45c213d818577e65976454d29385c8f6140771d95197",
+      "engine_config": "agent_playground/opencode-agent-team/configs/prestarted-qwen-4b-1.7b.json",
+      "default_pool_gib": 54,
+      "parent_recovery_profile": "results/ame_phase1/opencode_qwen4b_1p7b/exact_v2_recovery_round0_r11_20260805.artifacts/runtime-recovery-envelope-finite-horizon.json",
+      "child_recovery_profile": "results/ame_phase1/opencode_qwen4b_1p7b/exact_v2_child_recovery_round0_r0_20260805.artifacts/runtime-recovery-envelope-finite-horizon.json"
+    }
+  ]
+}

@@ -1,0 +1,1595 @@
+diff --git a/kvcached/__init__.py b/kvcached/__init__.py
+index 4eb817b..162d4bf 100644
+--- a/kvcached/__init__.py
++++ b/kvcached/__init__.py
+@@ -10,13 +10,15 @@ except Exception:
+     # Fallback for development installations
+     __version__ = "unknown"
+ 
+-# Ensure PyTorch is imported first before importing kvcached.vmm_ops
++# Import PyTorch first (before kvcached.vmm_ops) when it is available. torch is
++# required for the KV-cache / VMM functionality, but NOT for the pure-Python
++# arbitration package (kvcached.arbitration) or the kvarbiter scheduling proxy.
++# A missing torch here is therefore non-fatal: every torch-dependent module
++# imports torch itself and raises a clear error at its own import site, so the
++# lightweight arbiter can still be imported and run in a torch-free environment.
+ try:
+     import torch  # noqa: F401
+-except ImportError as e:
+-    if "torch" in str(e):
+-        raise ImportError(
+-            "PyTorch is required for kvcached. Please install PyTorch first:\n"
+-            "  pip install torch>=2.6.0")
+-    else:
+-        raise
++
++    _TORCH_AVAILABLE = True
++except ImportError:
++    _TORCH_AVAILABLE = False
+diff --git a/kvcached/arbitration/__init__.py b/kvcached/arbitration/__init__.py
+new file mode 100644
+index 0000000..b5d95d7
+--- /dev/null
++++ b/kvcached/arbitration/__init__.py
+@@ -0,0 +1,69 @@
++# SPDX-FileCopyrightText: Copyright contributors to the kvcached project
++# SPDX-License-Identifier: Apache-2.0
++"""Slack-Aware Request Arbitration (Prism §6.2).
++
++A reproduction of Prism's slack-aware request arbitration: a shared per-GPU
++request queue that uses per-request slack and the Moore-Hodgson algorithm
++(Algorithm 2) to minimize TTFT deadline misses when multiple LLMs share a GPU.
++
++Public API:
++    - :class:`Job`, :func:`schedule`, :func:`estimate_exec_cost` — the pure
++      Moore-Hodgson algorithm.
++    - :class:`ArbiterConfig` — SLO / prefill-speed / cap configuration.
++    - :class:`SlackArbiter`, :class:`Ticket` — the online per-GPU scheduler.
++    - :func:`get_or_create_arbiter` — process-global registry of arbiters keyed
++      by ``gpu_key`` (so all callers targeting one GPU share one queue).
++"""
++
++from __future__ import annotations
++
++import threading
++from typing import Dict
++
++from kvcached.arbitration.arbiter import SlackArbiter, Ticket
++from kvcached.arbitration.config import ArbiterConfig, ModelParams
++from kvcached.arbitration.moore_hodgson import (
++    Job,
++    ScheduledJob,
++    ScheduleResult,
++    estimate_exec_cost,
++    schedule,
++)
++
++__all__ = [
++    "Job",
++    "ScheduledJob",
++    "ScheduleResult",
++    "estimate_exec_cost",
++    "schedule",
++    "ArbiterConfig",
++    "ModelParams",
++    "SlackArbiter",
++    "Ticket",
++    "get_or_create_arbiter",
++    "reset_registry",
++]
++
++_REGISTRY: Dict[str, SlackArbiter] = {}
++_REGISTRY_LOCK = threading.Lock()
++
++
++def get_or_create_arbiter(gpu_key: str, config: ArbiterConfig) -> SlackArbiter:
++    """Return the shared :class:`SlackArbiter` for ``gpu_key``, creating it once.
++
++    All callers that pass the same ``gpu_key`` share one queue — this is how
++    every request bound for a given GPU is arbitrated together, regardless of
++    how many client threads exist in the process.
++    """
++    with _REGISTRY_LOCK:
++        arbiter = _REGISTRY.get(gpu_key)
++        if arbiter is None:
++            arbiter = SlackArbiter(gpu_key, config)
++            _REGISTRY[gpu_key] = arbiter
++        return arbiter
++
++
++def reset_registry() -> None:
++    """Drop all registered arbiters (primarily for tests)."""
++    with _REGISTRY_LOCK:
++        _REGISTRY.clear()
+diff --git a/kvcached/arbitration/arbiter.py b/kvcached/arbitration/arbiter.py
+new file mode 100644
+index 0000000..c587c0e
+--- /dev/null
++++ b/kvcached/arbitration/arbiter.py
+@@ -0,0 +1,277 @@
++# SPDX-FileCopyrightText: Copyright contributors to the kvcached project
++# SPDX-License-Identifier: Apache-2.0
++"""SlackArbiter — the online, thread-safe per-GPU request scheduler.
++
++This is the runtime that turns the pure Moore-Hodgson decision
++(:mod:`kvcached.arbitration.moore_hodgson`) into a live shared per-GPU queue, as
++described in Prism §6.2. One :class:`SlackArbiter` instance fronts one GPU
++(engine) and arbitrates every request that targets it:
++
++    ticket = arbiter.admit(req_id, role, model, est_prompt_tokens, arrival)
++    ...  # forward the request to the engine, stream the response
++    arbiter.complete(ticket, observed_ttfb_s=..., observed_prompt_tokens=...)
++
++``admit`` blocks the calling thread until this request is the highest-priority
++waiting request *and* a concurrency slot is free. Priority is recomputed on
++every state change from the waiting set: on-time requests (earliest deadline
++first) are dispatched before late requests, so a tight-SLO request jumps ahead
++of a long, relaxed-SLO one sharing the same GPU.
++
++Faithfulness note: the paper evicts (drops) the longest-execution request when a
++deadline cannot be met. LLM requests cannot be dropped, so "eviction" here means
++the request is placed in the *late* set and dispatched only once no on-time
++request remains — deprioritization, never a drop.
++"""
++
++from __future__ import annotations
++
++import threading
++import time
++from dataclasses import asdict, dataclass, field
++from typing import Callable, Dict, List, Optional
++
++from kvcached.arbitration.config import ArbiterConfig
++from kvcached.arbitration.moore_hodgson import Job, estimate_exec_cost, schedule
++from kvcached.utils import get_kvcached_logger
++
++logger = get_kvcached_logger()
++
++
++@dataclass
++class Ticket:
++    """The arbitration decision handed back to the caller on admission."""
++
++    gpu_key: str
++    request_id: str
++    role: Optional[str]
++    model: Optional[str]
++    arrival: float
++    deadline: float
++    est_prompt_tokens: float
++    est_exec_cost_s: float
++    slack_s: float
++    dispatch_ordinal: int
++    classified_on_time: bool
++    inflight_at_dispatch: int
++    concurrency_cap: int
++    wait_s: float
++    forced: bool = False  # admitted via fail-open timeout / cancel, not by policy
++
++    def to_headers(self) -> Dict[str, str]:
++        """Render the decision as ``x-arbiter-*`` HTTP response headers."""
++        return {
++            "x-arbiter-gpu-key": str(self.gpu_key),
++            "x-arbiter-slack-s": f"{self.slack_s:.6f}",
++            "x-arbiter-wait-s": f"{self.wait_s:.6f}",
++            "x-arbiter-deadline-s": f"{self.deadline:.6f}",
++            "x-arbiter-est-exec-s": f"{self.est_exec_cost_s:.6f}",
++            "x-arbiter-est-prompt-tokens": f"{self.est_prompt_tokens:.1f}",
++            "x-arbiter-dispatch-ordinal": str(self.dispatch_ordinal),
++            "x-arbiter-on-time": "1" if self.classified_on_time else "0",
++            "x-arbiter-inflight": str(self.inflight_at_dispatch),
++            "x-arbiter-cap": str(self.concurrency_cap),
++            "x-arbiter-forced": "1" if self.forced else "0",
++        }
++
++    def to_dict(self) -> Dict[str, object]:
++        return asdict(self)
++
++
++@dataclass
++class _Waiter:
++    job: Job
++    role: Optional[str]
++    model: Optional[str]
++    est_prompt_tokens: float
++
++
++@dataclass
++class _Stats:
++    admitted: int = 0
++    completed: int = 0
++    on_time_admissions: int = 0
++    late_admissions: int = 0
++    forced_admissions: int = 0
++    deadline_misses: int = 0  # slack < 0 at dispatch
++    total_wait_s: float = 0.0
++    total_slack_s: float = 0.0
++    max_wait_s: float = 0.0
++
++
++class SlackArbiter:
++    """A single per-GPU slack-aware request queue."""
++
++    def __init__(
++        self,
++        gpu_key: str,
++        config: ArbiterConfig,
++        *,
++        clock: Callable[[], float] = time.monotonic,
++    ) -> None:
++        self.gpu_key = gpu_key
++        self.config = config
++        self._clock = clock
++        self._lock = threading.RLock()
++        self._cond = threading.Condition(self._lock)
++        self._waiting: Dict[str, _Waiter] = {}
++        self._inflight: Dict[str, Ticket] = {}
++        self._dispatch_counter = 0
++        self._stats = _Stats()
++
++    # -- public API ---------------------------------------------------------
++    def admit(
++        self,
++        request_id: str,
++        *,
++        role: Optional[str],
++        model: Optional[str],
++        est_prompt_tokens: float,
++        arrival: Optional[float] = None,
++        ttft_slo_s: Optional[float] = None,
++        cancel_event: Optional[threading.Event] = None,
++    ) -> Ticket:
++        """Register a request and block until it may be dispatched.
++
++        Returns the :class:`Ticket` describing the scheduling decision. Always
++        returns (never drops the request): if the admission wait exceeds
++        ``config.max_wait_s`` or ``cancel_event`` fires, the request is admitted
++        fail-open with ``forced=True``.
++
++        ``ttft_slo_s`` overrides the per-model SLO for this request (e.g. a
++        caller/role declaring its own urgency); when omitted the model's
++        configured SLO is used.
++        """
++        now = self._clock() if arrival is None else arrival
++        slo = ttft_slo_s if ttft_slo_s is not None else self.config.ttft_slo_s(model)
++        speed = self.config.prefill_speed_tok_s(model)
++        exec_cost = estimate_exec_cost(est_prompt_tokens, speed)
++        job = Job(id=request_id, arrival=now, exec_cost=exec_cost, deadline=now + slo)
++        waiter = _Waiter(job=job, role=role, model=model, est_prompt_tokens=est_prompt_tokens)
++
++        deadline_wait = self._clock() + self.config.max_wait_s
++        with self._cond:
++            self._waiting[request_id] = waiter
++            self._cond.notify_all()
++            forced = False
++            while True:
++                if cancel_event is not None and cancel_event.is_set():
++                    forced = True
++                    break
++                if self._is_next(request_id):
++                    break
++                remaining = deadline_wait - self._clock()
++                if remaining <= 0:
++                    forced = True
++                    break
++                self._cond.wait(timeout=min(remaining, 1.0))
++            # Dispatch: move from waiting to inflight.
++            self._waiting.pop(request_id, None)
++            ticket = self._make_ticket(waiter, forced=forced)
++            self._inflight[request_id] = ticket
++            self._record_admission(ticket)
++            # A freed priority slot may let the next waiter through.
++            self._cond.notify_all()
++            return ticket
++
++    def complete(
++        self,
++        ticket: Ticket,
++        *,
++        observed_ttfb_s: Optional[float] = None,
++        observed_prompt_tokens: Optional[int] = None,
++        serialized_chars: Optional[int] = None,
++    ) -> None:
++        """Release the request's slot and feed observations back for calibration."""
++        with self._cond:
++            self._inflight.pop(ticket.request_id, None)
++            self._stats.completed += 1
++            self._cond.notify_all()
++        # Calibration touches config's own lock; do it outside the arbiter lock.
++        self.config.observe(
++            ticket.model,
++            observed_prompt_tokens=observed_prompt_tokens,
++            observed_ttfb_s=observed_ttfb_s,
++            serialized_chars=serialized_chars,
++        )
++
++    def snapshot(self) -> Dict[str, object]:
++        """Return a metrics snapshot for this GPU's queue."""
++        with self._lock:
++            s = self._stats
++            admitted = max(1, s.admitted)
++            return {
++                "gpu_key": self.gpu_key,
++                "waiting": len(self._waiting),
++                "inflight": len(self._inflight),
++                "concurrency_cap": self.config.concurrency_cap,
++                "admitted": s.admitted,
++                "completed": s.completed,
++                "on_time_admissions": s.on_time_admissions,
++                "late_admissions": s.late_admissions,
++                "forced_admissions": s.forced_admissions,
++                "deadline_misses": s.deadline_misses,
++                "deadline_miss_rate": s.deadline_misses / admitted,
++                "mean_wait_s": s.total_wait_s / admitted,
++                "max_wait_s": s.max_wait_s,
++                "mean_slack_s": s.total_slack_s / admitted,
++            }
++
++    # -- internals (must hold self._lock) -----------------------------------
++    def _priority_order(self) -> List[str]:
++        """Dispatch priority over the current waiting set (highest first)."""
++        now = self._clock()
++        jobs = [w.job for w in self._waiting.values()]
++        result = schedule(jobs, start_time=now)
++        return [sj.job.id for sj in result.ordered]
++
++    def _is_next(self, request_id: str) -> bool:
++        """True if ``request_id`` is the top-priority waiter and a slot is free."""
++        if len(self._inflight) >= self.config.concurrency_cap:
++            return False
++        order = self._priority_order()
++        return bool(order) and order[0] == request_id
++
++    def _make_ticket(self, waiter: _Waiter, *, forced: bool) -> Ticket:
++        now = self._clock()
++        job = waiter.job
++        # Classify this request against the current waiting+this snapshot using
++        # Moore-Hodgson so the recorded on_time flag matches the paper's set.
++        jobs = [w.job for w in self._waiting.values()] + [job]
++        result = schedule(jobs, start_time=now)
++        on_time_ids = {j.id for j in result.on_time}
++        classified_on_time = job.id in on_time_ids
++        slack = job.deadline - (now + job.exec_cost)
++        ordinal = self._dispatch_counter
++        self._dispatch_counter += 1
++        return Ticket(
++            gpu_key=self.gpu_key,
++            request_id=job.id,
++            role=waiter.role,
++            model=waiter.model,
++            arrival=job.arrival,
++            deadline=job.deadline,
++            est_prompt_tokens=waiter.est_prompt_tokens,
++            est_exec_cost_s=job.exec_cost,
++            slack_s=slack,
++            dispatch_ordinal=ordinal,
++            classified_on_time=classified_on_time,
++            inflight_at_dispatch=len(self._inflight),
++            concurrency_cap=self.config.concurrency_cap,
++            wait_s=max(0.0, now - job.arrival),
++            forced=forced,
++        )
++
++    def _record_admission(self, ticket: Ticket) -> None:
++        s = self._stats
++        s.admitted += 1
++        s.total_wait_s += ticket.wait_s
++        s.total_slack_s += ticket.slack_s
++        s.max_wait_s = max(s.max_wait_s, ticket.wait_s)
++        if ticket.forced:
++            s.forced_admissions += 1
++        if ticket.classified_on_time:
++            s.on_time_admissions += 1
++        else:
++            s.late_admissions += 1
++        if ticket.slack_s < 0:
++            s.deadline_misses += 1
+diff --git a/kvcached/arbitration/config.py b/kvcached/arbitration/config.py
+new file mode 100644
+index 0000000..6650976
+--- /dev/null
++++ b/kvcached/arbitration/config.py
+@@ -0,0 +1,213 @@
++# SPDX-FileCopyrightText: Copyright contributors to the kvcached project
++# SPDX-License-Identifier: Apache-2.0
++"""Configuration and cost estimation for the Slack-Aware Request Arbiter.
++
++Holds the tunable parameters the arbiter needs — per-model TTFT SLO and
++chunked-prefill speed, the per-GPU admission width (concurrency cap), and the
++prompt-token estimator used before a request is dispatched. Values come from a
++JSON config file and/or ``KVCACHED_ARBITER_*`` environment variables, following
++the ``kvcached/utils.py`` env-with-default convention.
++
++When ``auto_calibrate`` is enabled the arbiter feeds observed prefill timings
++(time-to-first-byte) and real prompt-token counts back into an EMA estimate of
++``prefill_speed`` and ``chars_per_token``, so cold-start defaults converge to the
++deployment's actual behavior.
++"""
++
++from __future__ import annotations
++
++import json
++import os
++import threading
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Any, Dict, Mapping
++
++# Environment defaults (KVCACHED_ARBITER_* mirrors the utils.py idiom).
++DEFAULT_TTFT_SLO_S = float(os.getenv("KVCACHED_ARBITER_TTFT_SLO_S", "5.0"))
++DEFAULT_PREFILL_SPEED_TOK_S = float(
++    os.getenv("KVCACHED_ARBITER_PREFILL_SPEED_TOK_S", "3000.0")
++)
++DEFAULT_CONCURRENCY_CAP = int(os.getenv("KVCACHED_ARBITER_CONCURRENCY_CAP", "8"))
++DEFAULT_CHARS_PER_TOKEN = float(os.getenv("KVCACHED_ARBITER_CHARS_PER_TOKEN", "4.0"))
++DEFAULT_AUTO_CALIBRATE = (
++    os.getenv("KVCACHED_ARBITER_AUTO_CALIBRATE", "true").lower() == "true"
++)
++DEFAULT_EMA_ALPHA = float(os.getenv("KVCACHED_ARBITER_EMA_ALPHA", "0.2"))
++# Admission wait bound; a request that cannot be dispatched within this many
++# seconds is admitted anyway (fail-open) so the arbiter never deadlocks a client.
++DEFAULT_MAX_WAIT_S = float(os.getenv("KVCACHED_ARBITER_MAX_WAIT_S", "600.0"))
++
++
++@dataclass
++class ModelParams:
++    """Per-model scheduling parameters."""
++
++    ttft_slo_s: float = DEFAULT_TTFT_SLO_S
++    prefill_speed_tok_s: float = DEFAULT_PREFILL_SPEED_TOK_S
++
++
++@dataclass
++class ArbiterConfig:
++    """Arbiter configuration.
++
++    Attributes:
++        default: Parameters used for models without an explicit override.
++        models: Per-model (served-model-name) parameter overrides.
++        concurrency_cap: Per-GPU admission width — the maximum number of
++            requests allowed to run their prefill concurrently. This is the
++            "admit a proper number of requests" knob from the paper.
++        chars_per_token: Heuristic used to estimate prompt tokens from serialized
++            request size before the real token count is known.
++        auto_calibrate: When true, observed timings update prefill-speed and
++            chars-per-token estimates via an EMA.
++        ema_alpha: EMA weight for new observations (0 < alpha <= 1).
++        max_wait_s: Fail-open admission timeout (seconds).
++    """
++
++    default: ModelParams = field(default_factory=ModelParams)
++    models: Dict[str, ModelParams] = field(default_factory=dict)
++    concurrency_cap: int = DEFAULT_CONCURRENCY_CAP
++    chars_per_token: float = DEFAULT_CHARS_PER_TOKEN
++    auto_calibrate: bool = DEFAULT_AUTO_CALIBRATE
++    ema_alpha: float = DEFAULT_EMA_ALPHA
++    max_wait_s: float = DEFAULT_MAX_WAIT_S
++    # Guards mutable calibration state (prefill speeds, chars_per_token).
++    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
++
++    # -- parameter lookup ---------------------------------------------------
++    def params_for(self, model: str | None) -> ModelParams:
++        if model is not None and model in self.models:
++            return self.models[model]
++        return self.default
++
++    def ttft_slo_s(self, model: str | None) -> float:
++        return self.params_for(model).ttft_slo_s
++
++    def prefill_speed_tok_s(self, model: str | None) -> float:
++        with self._lock:
++            return self.params_for(model).prefill_speed_tok_s
++
++    # -- cost estimation ----------------------------------------------------
++    def estimate_prompt_tokens(
++        self, *, prompt_tokens: int | None = None, serialized_chars: int | None = None
++    ) -> float:
++        """Estimate prompt tokens for a request before the response is known.
++
++        Prefers an explicit ``prompt_tokens`` (e.g. from a client hint); falls
++        back to ``serialized_chars / chars_per_token``. Returns at least 1.0 to
++        keep execution cost strictly positive.
++        """
++        if prompt_tokens is not None and prompt_tokens > 0:
++            return float(prompt_tokens)
++        with self._lock:
++            cpt = self.chars_per_token
++        if serialized_chars is not None and serialized_chars > 0:
++            return max(1.0, float(serialized_chars) / cpt)
++        return 1.0
++
++    # -- calibration --------------------------------------------------------
++    def observe(
++        self,
++        model: str | None,
++        *,
++        observed_prompt_tokens: int | None,
++        observed_ttfb_s: float | None,
++        serialized_chars: int | None = None,
++    ) -> None:
++        """Update EMA estimates from an observed request.
++
++        - ``chars_per_token`` is refined from (serialized_chars, prompt_tokens).
++        - ``prefill_speed_tok_s`` is refined from (prompt_tokens, ttfb):
++          speed ~= prompt_tokens / ttfb.
++        Only positive, finite samples are used.
++        """
++        if not self.auto_calibrate:
++            return
++        alpha = self.ema_alpha
++        with self._lock:
++            if (
++                serialized_chars is not None
++                and serialized_chars > 0
++                and observed_prompt_tokens
++                and observed_prompt_tokens > 0
++            ):
++                sample_cpt = float(serialized_chars) / float(observed_prompt_tokens)
++                if sample_cpt > 0:
++                    self.chars_per_token = (
++                        (1 - alpha) * self.chars_per_token + alpha * sample_cpt
++                    )
++            if (
++                observed_prompt_tokens
++                and observed_prompt_tokens > 0
++                and observed_ttfb_s
++                and observed_ttfb_s > 0
++            ):
++                sample_speed = float(observed_prompt_tokens) / float(observed_ttfb_s)
++                if sample_speed > 0:
++                    params = self.params_for(model)
++                    params.prefill_speed_tok_s = (
++                        (1 - alpha) * params.prefill_speed_tok_s + alpha * sample_speed
++                    )
++
++    # -- serialization ------------------------------------------------------
++    def snapshot(self) -> Dict[str, Any]:
++        with self._lock:
++            return {
++                "concurrency_cap": self.concurrency_cap,
++                "chars_per_token": self.chars_per_token,
++                "auto_calibrate": self.auto_calibrate,
++                "ema_alpha": self.ema_alpha,
++                "max_wait_s": self.max_wait_s,
++                "default": {
++                    "ttft_slo_s": self.default.ttft_slo_s,
++                    "prefill_speed_tok_s": self.default.prefill_speed_tok_s,
++                },
++                "models": {
++                    name: {
++                        "ttft_slo_s": p.ttft_slo_s,
++                        "prefill_speed_tok_s": p.prefill_speed_tok_s,
++                    }
++                    for name, p in self.models.items()
++                },
++            }
++
++    # -- construction -------------------------------------------------------
++    @classmethod
++    def from_mapping(cls, data: Mapping[str, Any]) -> "ArbiterConfig":
++        def _params(raw: Mapping[str, Any] | None, base: ModelParams) -> ModelParams:
++            raw = raw or {}
++            return ModelParams(
++                ttft_slo_s=float(raw.get("ttft_slo_s", base.ttft_slo_s)),
++                prefill_speed_tok_s=float(
++                    raw.get("prefill_speed_tok_s", base.prefill_speed_tok_s)
++                ),
++            )
++
++        default = _params(data.get("default"), ModelParams())
++        models_raw = data.get("models") or {}
++        if not isinstance(models_raw, Mapping):
++            raise TypeError("arbiter config 'models' must be a JSON object")
++        models = {str(name): _params(raw, default) for name, raw in models_raw.items()}
++        return cls(
++            default=default,
++            models=models,
++            concurrency_cap=int(data.get("concurrency_cap", DEFAULT_CONCURRENCY_CAP)),
++            chars_per_token=float(data.get("chars_per_token", DEFAULT_CHARS_PER_TOKEN)),
++            auto_calibrate=bool(data.get("auto_calibrate", DEFAULT_AUTO_CALIBRATE)),
++            ema_alpha=float(data.get("ema_alpha", DEFAULT_EMA_ALPHA)),
++            max_wait_s=float(data.get("max_wait_s", DEFAULT_MAX_WAIT_S)),
++        )
++
++    @classmethod
++    def from_file(cls, path: str | Path) -> "ArbiterConfig":
++        payload = json.loads(Path(path).read_text(encoding="utf-8"))
++        if not isinstance(payload, Mapping):
++            raise TypeError(f"{path} must contain a JSON object")
++        return cls.from_mapping(payload)
++
++    @classmethod
++    def from_file_or_default(cls, path: str | Path | None) -> "ArbiterConfig":
++        if not path:
++            return cls()
++        return cls.from_file(path)
+diff --git a/kvcached/arbitration/moore_hodgson.py b/kvcached/arbitration/moore_hodgson.py
+new file mode 100644
+index 0000000..224407c
+--- /dev/null
++++ b/kvcached/arbitration/moore_hodgson.py
+@@ -0,0 +1,169 @@
++# SPDX-FileCopyrightText: Copyright contributors to the kvcached project
++# SPDX-License-Identifier: Apache-2.0
++"""Moore-Hodgson scheduling — a faithful reproduction of Prism's Algorithm 2
++("GPU-Local Request Scheduling") from §6.2 Slack-Aware Request Arbitration.
++
++The classic Moore-Hodgson algorithm minimizes the *number* of late jobs on a
++single machine. Prism uses it to minimize the number of TTFT deadline misses on
++one GPU: requests are sorted by prefill-completion deadline, greedily admitted,
++and whenever the most-recently-added request would miss its deadline the
++already-admitted request with the *longest* execution time is dropped from the
++on-time set.
++
++This module is intentionally a pure, side-effect-free function so it can be unit
++tested directly against the paper. The online, thread-safe scheduler that drives
++a real per-GPU queue is built on top of it in ``arbiter.py``.
++
++Faithfulness note: the paper *evicts* the longest-execution request from the
++on-time set to maximize on-time count. In LLM serving we cannot drop a request,
++so ``schedule`` returns those requests in a separate ``late`` list (ordered by
++execution time, longest first). The online scheduler dispatches ``on_time``
++first (earliest-deadline-first) and ``late`` last — i.e. eviction becomes
++deprioritization, never a drop.
++"""
++
++from __future__ import annotations
++
++import heapq
++from dataclasses import dataclass, field
++from typing import List
++
++
++@dataclass(frozen=True)
++class Job:
++    """A single schedulable request.
++
++    Attributes:
++        id: Opaque, stable identifier for the request.
++        arrival: Arrival time (seconds, any consistent clock).
++        exec_cost: Estimated execution (prefill) time ``e_r`` in seconds.
++        deadline: Absolute deadline ``d_r`` in seconds (typically
++            ``arrival + ttft_slo``).
++    """
++
++    id: str
++    arrival: float
++    exec_cost: float
++    deadline: float
++
++
++@dataclass
++class ScheduledJob:
++    """A job annotated with the arbitration decision."""
++
++    job: Job
++    on_time: bool
++    # Slack computed at the moment the job is (hypothetically) dispatched:
++    # deadline - (dispatch_time + exec_cost). Positive => meets deadline.
++    slack: float
++    # Position in the final dispatch order (0-based).
++    dispatch_ordinal: int
++
++
++@dataclass
++class ScheduleResult:
++    """Result of running :func:`schedule` over a set of jobs."""
++
++    # On-time jobs, in earliest-deadline-first (dispatch) order.
++    on_time: List[Job] = field(default_factory=list)
++    # Late jobs, ordered by execution time (longest first) — these are the
++    # requests Moore-Hodgson would have evicted, deprioritized here.
++    late: List[Job] = field(default_factory=list)
++    # Every job in final dispatch order (on_time first, then late), annotated.
++    ordered: List[ScheduledJob] = field(default_factory=list)
++
++    @property
++    def num_late(self) -> int:
++        return len(self.late)
++
++    def dispatch_order(self) -> List[Job]:
++        """Jobs in the order they should be dispatched to the GPU."""
++        return [sj.job for sj in self.ordered]
++
++
++def estimate_exec_cost(prompt_tokens: float, prefill_speed_tok_s: float) -> float:
++    """Estimate prefill execution time ``e_r = prompt_tokens / prefill_speed``.
++
++    Mirrors the paper's ``e_r = p_r / c_r`` where ``c_r`` is the chunked-prefill
++    speed of the model serving the request. Guards against non-positive speed.
++    """
++    if prefill_speed_tok_s <= 0:
++        raise ValueError("prefill_speed_tok_s must be positive")
++    return max(0.0, float(prompt_tokens)) / float(prefill_speed_tok_s)
++
++
++def schedule(jobs: List[Job], *, start_time: float | None = None) -> ScheduleResult:
++    """Run Moore-Hodgson over ``jobs`` (Prism Algorithm 2).
++
++    Args:
++        jobs: Requests to schedule.
++        start_time: The wall-clock time at which the machine begins executing
++            the batch. Defaults to the earliest arrival among ``jobs`` (or 0 if
++            empty). Passing the current time models an online snapshot where all
++            waiting requests are ready now.
++
++    Returns:
++        A :class:`ScheduleResult` with the on-time set (EDF order), the late set
++        (evicted requests, longest-exec first), and the full annotated dispatch
++        order.
++
++    The algorithm (paper Lines 1-11):
++        1. Sort by deadline ascending.
++        2. For each job in order, append it and advance ``current_time`` by its
++           execution cost.
++        3. If ``current_time`` now exceeds the job's deadline, remove the
++           admitted job with the largest execution cost and roll ``current_time``
++           back by that cost.
++    """
++    if not jobs:
++        return ScheduleResult()
++
++    if start_time is None:
++        start_time = min(job.arrival for job in jobs)
++
++    # Line 1: sort by deadline ascending (ties broken by arrival then id for
++    # determinism).
++    ordered_jobs = sorted(jobs, key=lambda j: (j.deadline, j.arrival, j.id))
++
++    current_time = float(start_time)
++    # Max-heap (by exec_cost) over currently-accepted jobs so the "longest
++    # execution time" eviction is O(log n). Python's heapq is a min-heap, so
++    # negate the key. Jobs remaining in this heap at the end are the on-time set.
++    accepted_heap: List[tuple[float, int, Job]] = []
++    evicted: List[Job] = []
++
++    for tie, job in enumerate(ordered_jobs):
++        heapq.heappush(accepted_heap, (-job.exec_cost, tie, job))
++        current_time += job.exec_cost
++        # Line 7: does the just-added request miss its deadline?
++        if current_time > job.deadline:
++            # Lines 9-11: evict the accepted job with the longest exec time.
++            neg_cost, _, longest = heapq.heappop(accepted_heap)
++            current_time += neg_cost  # neg_cost is negative -> subtracts cost
++            evicted.append(longest)
++
++    accepted_set = {id(job) for _, _, job in accepted_heap}
++    # Rebuild on-time list preserving EDF order (heap order is not deadline order).
++    on_time = [j for j in ordered_jobs if id(j) in accepted_set]
++    # Late jobs: longest execution time first (the eviction priority order).
++    late = sorted(evicted, key=lambda j: (-j.exec_cost, j.deadline, j.id))
++
++    ordered: List[ScheduledJob] = []
++    dispatch_clock = float(start_time)
++    for ordinal, job in enumerate(on_time):
++        slack = job.deadline - (dispatch_clock + job.exec_cost)
++        ordered.append(ScheduledJob(job, on_time=True, slack=slack, dispatch_ordinal=ordinal))
++        dispatch_clock += job.exec_cost
++    for offset, job in enumerate(late):
++        slack = job.deadline - (dispatch_clock + job.exec_cost)
++        ordered.append(
++            ScheduledJob(
++                job,
++                on_time=False,
++                slack=slack,
++                dispatch_ordinal=len(on_time) + offset,
++            )
++        )
++        dispatch_clock += job.exec_cost
++
++    return ScheduleResult(on_time=on_time, late=late, ordered=ordered)
+diff --git a/kvcached/arbitration/server.py b/kvcached/arbitration/server.py
+new file mode 100644
+index 0000000..61a7995
+--- /dev/null
++++ b/kvcached/arbitration/server.py
+@@ -0,0 +1,346 @@
++# SPDX-FileCopyrightText: Copyright contributors to the kvcached project
++# SPDX-License-Identifier: Apache-2.0
++"""Standalone OpenAI-compatible arbitration proxy.
++
++This is the ``kvarbiter`` server: an aiohttp process that sits in front of one
++GPU engine (like the experiment's ThunderAgent) and applies Prism's
++slack-aware request arbitration (§6.2) to every ``/v1/chat/completions`` request
++before forwarding it upstream.
++
++Request flow::
++
++    client -> kvarbiter (admit: shared per-GPU queue, Moore-Hodgson)
++           -> upstream engine (one of --backends)
++           -> stream response back, tagged with x-arbiter-* headers
++           -> complete (free slot, feed observations back for calibration)
++
++The arbiter decision travels back to the caller as ``x-arbiter-*`` response
++headers (slack, wait, dispatch ordinal, on-time), so an upstream recorder can
++log the scheduling behavior without importing this package.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import itertools
++import json
++import time
++import uuid
++from concurrent.futures import ThreadPoolExecutor
++from typing import Any, Dict, List, Optional
++
++import aiohttp
++from aiohttp import web
++
++from kvcached.arbitration import ArbiterConfig, SlackArbiter, get_or_create_arbiter
++from kvcached.utils import get_kvcached_logger
++
++logger = get_kvcached_logger()
++
++# Hop-by-hop headers that must not be blindly forwarded.
++_SKIP_REQUEST_HEADERS = {
++    "host",
++    "content-length",
++    "connection",
++    "keep-alive",
++    "proxy-authorization",
++    "proxy-connection",
++    "transfer-encoding",
++    "upgrade",
++    "accept-encoding",
++}
++_SKIP_RESPONSE_HEADERS = {
++    "content-length",
++    "content-encoding",
++    "transfer-encoding",
++    "connection",
++    "keep-alive",
++}
++
++
++class ArbiterProxy:
++    """aiohttp application hosting the slack-aware arbiter in front of engines."""
++
++    def __init__(
++        self,
++        *,
++        backends: List[str],
++        config: ArbiterConfig,
++        gpu_key: str = "default",
++        api_key: Optional[str] = None,
++        timeout_s: float = 36000.0,
++        max_inflight_clients: int = 256,
++    ) -> None:
++        if not backends:
++            raise ValueError("at least one backend is required")
++        # Backends may be plain URLs (round-robined) or ``model=url`` pairs,
++        # which enable model-aware routing: several co-located models sharing one
++        # GPU are fronted by a SINGLE arbiter (one shared per-GPU queue, per Prism
++        # §6.2), and each request is forwarded to the backend serving its model.
++        self._model_routes: dict[str, str] = {}
++        self._all_backends: List[str] = []
++        for item in backends:
++            item = item.strip()
++            if "=" in item and not item.lower().startswith(("http://", "https://")):
++                model, url = item.split("=", 1)
++                url = url.strip().rstrip("/")
++                self._model_routes[model.strip()] = url
++                self._all_backends.append(url)
++            else:
++                self._all_backends.append(item.rstrip("/"))
++        if not self._all_backends:
++            raise ValueError("at least one backend is required")
++        self.backends = self._all_backends
++        self.config = config
++        self.gpu_key = gpu_key
++        self.api_key = api_key
++        self.timeout_s = timeout_s
++        self._backend_cycle = itertools.cycle(self._all_backends)
++        self._arbiter: SlackArbiter = get_or_create_arbiter(gpu_key, config)
++        # Blocking admit() runs in this pool so the asyncio loop is never blocked.
++        self._admit_pool = ThreadPoolExecutor(
++            max_workers=max_inflight_clients, thread_name_prefix="kvarbiter-admit"
++        )
++        self._session: Optional[aiohttp.ClientSession] = None
++
++    # -- lifecycle ----------------------------------------------------------
++    def build_app(self) -> web.Application:
++        app = web.Application()
++        app.router.add_post("/v1/chat/completions", self.handle_chat_completions)
++        app.router.add_get("/health", self.handle_health)
++        app.router.add_get("/arbiter/stats", self.handle_stats)
++        app.on_startup.append(self._on_startup)
++        app.on_cleanup.append(self._on_cleanup)
++        return app
++
++    async def _on_startup(self, _app: web.Application) -> None:
++        self._session = aiohttp.ClientSession(
++            timeout=aiohttp.ClientTimeout(total=self.timeout_s)
++        )
++
++    async def _on_cleanup(self, _app: web.Application) -> None:
++        if self._session is not None:
++            await self._session.close()
++        self._admit_pool.shutdown(wait=False)
++
++    # -- handlers -----------------------------------------------------------
++    async def handle_health(self, _request: web.Request) -> web.Response:
++        return web.json_response({"status": "ok", "gpu_key": self.gpu_key})
++
++    async def handle_stats(self, _request: web.Request) -> web.Response:
++        return web.json_response(
++            {
++                "arbiter": self._arbiter.snapshot(),
++                "config": self.config.snapshot(),
++                "backends": self.backends,
++                "model_routes": self._model_routes,
++            }
++        )
++
++    async def handle_chat_completions(self, request: web.Request) -> web.StreamResponse:
++        try:
++            body = await request.json()
++        except (json.JSONDecodeError, ValueError) as exc:
++            return web.json_response(
++                {"error": {"message": f"invalid JSON: {exc}"}}, status=400
++            )
++
++        model = body.get("model")
++        stream = bool(body.get("stream"))
++        messages = body.get("messages") if isinstance(body.get("messages"), list) else []
++        serialized_chars = len(json.dumps(messages, ensure_ascii=False))
++        est_prompt_tokens = self.config.estimate_prompt_tokens(
++            serialized_chars=serialized_chars
++        )
++        request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
++        role = request.headers.get("x-arbiter-role") or body.get("opencode_role")
++        slo_override: Optional[float] = None
++        raw_slo = request.headers.get("x-arbiter-ttft-slo-s")
++        if raw_slo is not None:
++            try:
++                slo_override = float(raw_slo)
++            except ValueError:
++                slo_override = None
++
++        # Block in the admit pool until this request is scheduled to dispatch.
++        loop = asyncio.get_running_loop()
++        ticket = await loop.run_in_executor(
++            self._admit_pool,
++            lambda: self._arbiter.admit(
++                request_id,
++                role=role,
++                model=model,
++                est_prompt_tokens=est_prompt_tokens,
++                ttft_slo_s=slo_override,
++            ),
++        )
++
++        observed_ttfb_s: Optional[float] = None
++        observed_prompt_tokens: Optional[int] = None
++        try:
++            return await self._forward(
++                request, body, stream, ticket, serialized_chars
++            )
++        finally:
++            # _forward stashes observations on the ticket-scoped dict below; we
++            # read them back here. (Set as attributes to keep _forward's return
++            # signature a plain web response.)
++            observed_ttfb_s = getattr(request, "_kvarbiter_ttfb", None)
++            observed_prompt_tokens = getattr(request, "_kvarbiter_prompt_tokens", None)
++            self._arbiter.complete(
++                ticket,
++                observed_ttfb_s=observed_ttfb_s,
++                observed_prompt_tokens=observed_prompt_tokens,
++                serialized_chars=serialized_chars,
++            )
++
++    # -- forwarding ---------------------------------------------------------
++    def _forward_headers(self, request: web.Request) -> Dict[str, str]:
++        headers = {
++            key: value
++            for key, value in request.headers.items()
++            if key.lower() not in _SKIP_REQUEST_HEADERS
++        }
++        headers["content-type"] = "application/json"
++        if self.api_key and "authorization" not in {k.lower() for k in headers}:
++            headers["Authorization"] = f"Bearer {self.api_key}"
++        return headers
++
++    def _pick_backend(self, model: Optional[str] = None) -> str:
++        """Route to the backend serving ``model`` when known, else round-robin."""
++        if model is not None and model in self._model_routes:
++            return self._model_routes[model]
++        return next(self._backend_cycle)
++
++    async def _forward(
++        self,
++        request: web.Request,
++        body: Dict[str, Any],
++        stream: bool,
++        ticket: Any,
++        serialized_chars: int,
++    ) -> web.StreamResponse:
++        assert self._session is not None
++        backend = self._pick_backend(body.get("model"))
++        url = f"{backend}/chat/completions"
++        headers = self._forward_headers(request)
++        arbiter_headers = ticket.to_headers()
++        started = time.monotonic()
++
++        try:
++            upstream = await self._session.post(url, json=body, headers=headers)
++        except aiohttp.ClientError as exc:
++            logger.warning("kvarbiter upstream error to %s: %s", url, exc)
++            return web.json_response(
++                {"error": {"message": f"upstream request failed: {exc}"}},
++                status=502,
++                headers=arbiter_headers,
++            )
++
++        async with upstream:
++            passthrough = {
++                key: value
++                for key, value in upstream.headers.items()
++                if key.lower() not in _SKIP_RESPONSE_HEADERS
++                and key.lower() != "content-type"
++            }
++            passthrough.update(arbiter_headers)
++            content_type = upstream.content_type or (
++                "text/event-stream" if stream else "application/json"
++            )
++
++            if stream:
++                response = web.StreamResponse(status=upstream.status, headers=passthrough)
++                response.content_type = content_type
++                await response.prepare(request)
++                first_byte: Optional[float] = None
++                last_usage: Optional[Dict[str, Any]] = None
++                async for chunk in upstream.content.iter_any():
++                    if first_byte is None and chunk.strip():
++                        first_byte = time.monotonic()
++                    parsed_usage = _maybe_usage_from_sse(chunk)
++                    if parsed_usage is not None:
++                        last_usage = parsed_usage
++                    await response.write(chunk)
++                await response.write_eof()
++                request._kvarbiter_ttfb = (  # type: ignore[attr-defined]
++                    (first_byte - started) if first_byte is not None else None
++                )
++                request._kvarbiter_prompt_tokens = (  # type: ignore[attr-defined]
++                    int(last_usage["prompt_tokens"])
++                    if last_usage and last_usage.get("prompt_tokens")
++                    else None
++                )
++                return response
++
++            data = await upstream.read()
++            elapsed = time.monotonic() - started
++            request._kvarbiter_ttfb = elapsed  # type: ignore[attr-defined]
++            request._kvarbiter_prompt_tokens = _prompt_tokens_from_json(  # type: ignore[attr-defined]
++                data
++            )
++            return web.Response(
++                body=data,
++                status=upstream.status,
++                headers=passthrough,
++                content_type=content_type,
++            )
++
++    async def start(self, host: str, port: int) -> None:
++        app = self.build_app()
++        runner = web.AppRunner(app)
++        await runner.setup()
++        site = web.TCPSite(runner, host, port)
++        await site.start()
++        logger.info(
++            "kvarbiter listening on http://%s:%d (gpu_key=%s, backends=%s, cap=%d)",
++            host,
++            port,
++            self.gpu_key,
++            self.backends,
++            self.config.concurrency_cap,
++        )
++        try:
++            await asyncio.Event().wait()
++        finally:
++            await runner.cleanup()
++
++
++def _prompt_tokens_from_json(data: bytes) -> Optional[int]:
++    try:
++        payload = json.loads(data)
++    except (json.JSONDecodeError, ValueError):
++        return None
++    usage = payload.get("usage") if isinstance(payload, dict) else None
++    if isinstance(usage, dict) and usage.get("prompt_tokens"):
++        return int(usage["prompt_tokens"])
++    return None
++
++
++def _maybe_usage_from_sse(chunk: bytes) -> Optional[Dict[str, Any]]:
++    """Best-effort extraction of a ``usage`` block from an SSE chunk.
++
++    Streaming responses only carry ``usage`` when the client requests
++    ``stream_options={"include_usage": true}``; when absent this returns None
++    and calibration simply skips this sample.
++    """
++    try:
++        text = chunk.decode("utf-8", errors="ignore")
++    except Exception:  # noqa: BLE001
++        return None
++    found: Optional[Dict[str, Any]] = None
++    for line in text.splitlines():
++        line = line.strip()
++        if not line.startswith("data:"):
++            continue
++        payload = line[len("data:") :].strip()
++        if not payload or payload == "[DONE]":
++            continue
++        try:
++            obj = json.loads(payload)
++        except (json.JSONDecodeError, ValueError):
++            continue
++        usage = obj.get("usage") if isinstance(obj, dict) else None
++        if isinstance(usage, dict) and usage.get("prompt_tokens"):
++            found = usage
++    return found
+diff --git a/kvcached/cli/kvarbiter.py b/kvcached/cli/kvarbiter.py
+new file mode 100644
+index 0000000..08a6288
+--- /dev/null
++++ b/kvcached/cli/kvarbiter.py
+@@ -0,0 +1,101 @@
++# SPDX-FileCopyrightText: Copyright contributors to the kvcached project
++# SPDX-License-Identifier: Apache-2.0
++"""``kvarbiter`` CLI — launch the slack-aware arbitration proxy.
++
++Example:
++    kvarbiter --port 9300 --backends http://127.0.0.1:8001/v1 \
++        --config arbiter.json --gpu-key subagent-4b
++
++The arbiter fronts one GPU engine (the ``--backends`` list) and applies Prism's
++slack-aware request arbitration (§6.2) to every ``/v1/chat/completions`` request.
++"""
++
++from __future__ import annotations
++
++import argparse
++import asyncio
++import os
++
++from kvcached.arbitration import ArbiterConfig
++from kvcached.arbitration.server import ArbiterProxy
++from kvcached.utils import get_kvcached_logger
++
++logger = get_kvcached_logger()
++
++
++def _split_backends(value: str) -> list[str]:
++    return [item.strip() for item in value.split(",") if item.strip()]
++
++
++def _build_parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(
++        description="Slack-aware request arbitration proxy (Prism §6.2)."
++    )
++    parser.add_argument("--host", default="0.0.0.0", help="Bind host.")
++    parser.add_argument("--port", type=int, required=True, help="Bind port.")
++    parser.add_argument(
++        "--backends",
++        required=True,
++        help="Comma-separated upstream backends. Each entry is either a base URL "
++        "ending in /v1 (round-robined), or a ``model=url`` pair for model-aware "
++        "routing when one arbiter fronts several co-located models sharing a GPU "
++        "(e.g. 'Qwen3-4B=http://127.0.0.1:8000/v1,Qwen3-1.7B=http://127.0.0.1:8001/v1').",
++    )
++    parser.add_argument(
++        "--config",
++        default=None,
++        help="Path to a JSON arbiter config (per-model ttft_slo_s / "
++        "prefill_speed_tok_s, concurrency_cap, ...). Defaults apply if omitted.",
++    )
++    parser.add_argument(
++        "--gpu-key",
++        default="default",
++        help="Identifier for the GPU this arbiter fronts; requests sharing a "
++        "gpu-key share one queue.",
++    )
++    parser.add_argument(
++        "--api-key",
++        default=os.getenv("KVCACHED_ARBITER_API_KEY") or os.getenv("API_KEY"),
++        help="Bearer token to attach upstream when the client omits one.",
++    )
++    parser.add_argument(
++        "--timeout",
++        type=float,
++        default=900.0,
++        help="Upstream request timeout in seconds.",
++    )
++    parser.add_argument(
++        "--max-inflight-clients",
++        type=int,
++        default=256,
++        help="Thread pool size for blocking admission waits.",
++    )
++    # Accept and ignore --metrics for launcher symmetry with ThunderAgent; the
++    # arbiter always exposes /arbiter/stats.
++    parser.add_argument("--metrics", action="store_true", help=argparse.SUPPRESS)
++    return parser
++
++
++def main() -> None:
++    args = _build_parser().parse_args()
++    backends = _split_backends(args.backends)
++    if not backends:
++        raise SystemExit("--backends must list at least one URL")
++    config = ArbiterConfig.from_file_or_default(args.config)
++    proxy = ArbiterProxy(
++        backends=backends,
++        config=config,
++        gpu_key=args.gpu_key,
++        api_key=args.api_key,
++        timeout_s=args.timeout,
++        max_inflight_clients=args.max_inflight_clients,
++    )
++    logger.info("Starting kvarbiter (gpu_key=%s) -> %s", args.gpu_key, backends)
++    try:
++        asyncio.run(proxy.start(args.host, args.port))
++    except KeyboardInterrupt:
++        logger.info("kvarbiter shutting down")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/kvcached/integration/sglang/patches.py b/kvcached/integration/sglang/patches.py
+index b0e432c..04a2adb 100644
+--- a/kvcached/integration/sglang/patches.py
++++ b/kvcached/integration/sglang/patches.py
+@@ -99,7 +99,17 @@ class ElasticAllocatorPatch(VersionAwarePatch, BasePatch):
+                                self.size)
+ 
+                 def alloc(self, need_size: int):
+-                    indices: list[int] = self.kvcached_allocator.alloc(need_size)
++                    indices = self.kvcached_allocator.alloc(need_size)
++                    # KVCacheManager.alloc returns None when the pool is
++                    # (transiently) full. SGLang's allocator contract requires
++                    # alloc() to return None in that case so the scheduler can
++                    # retract/retry -- the paged allocator already does this.
++                    # Returning torch.tensor(None) instead raises TypeError deep
++                    # in the scheduler, which under kvcached leaves the request
++                    # wedged in the running batch (never freed) and livelocks the
++                    # scheduler. Propagate None to match the base contract.
++                    if indices is None:
++                        return None
+                     return torch.tensor(indices, dtype=torch.int64, device=self.device)
+ 
+                 def free(self, free_index):
+diff --git a/pyproject.toml b/pyproject.toml
+index 1005fef..3fd9c35 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -47,6 +47,7 @@ dependencies = [
+ [project.scripts]
+ kvctl = "kvcached.cli.kvctl:main"
+ kvtop = "kvcached.cli.kvtop:main"
++kvarbiter = "kvcached.cli.kvarbiter:main"
+ 
+ [project.urls]
+ Homepage = "https://github.com/ovg-project/kvcached"
+@@ -60,6 +61,11 @@ dev = [
+     "setuptools>=64",
+     "wheel",
+ ]
++# The kvarbiter slack-aware arbitration proxy (kvcached.arbitration.server) needs
++# aiohttp; the pure algorithm (moore_hodgson/config/arbiter) does not.
++arbiter = [
++    "aiohttp>=3.9",
++]
+ 
+ [tool.setuptools]
+ include-package-data = true
+diff --git a/tests/test_arbiter_scheduling.py b/tests/test_arbiter_scheduling.py
+new file mode 100644
+index 0000000..09d401c
+--- /dev/null
++++ b/tests/test_arbiter_scheduling.py
+@@ -0,0 +1,182 @@
++# SPDX-FileCopyrightText: Copyright contributors to the kvcached project
++# SPDX-License-Identifier: Apache-2.0
++"""Concurrency tests for the online SlackArbiter.
++
++Run with: pytest tests/test_arbiter_scheduling.py
++"""
++
++from __future__ import annotations
++
++import threading
++import time
++
++import pytest
++
++from kvcached.arbitration import get_or_create_arbiter, reset_registry
++from kvcached.arbitration.config import ArbiterConfig, ModelParams
++from kvcached.arbitration.arbiter import SlackArbiter
++
++
++def _config(cap):
++    return ArbiterConfig(
++        default=ModelParams(ttft_slo_s=10.0, prefill_speed_tok_s=1000.0),
++        models={
++            "tight": ModelParams(ttft_slo_s=1.0, prefill_speed_tok_s=1000.0),
++            "loose": ModelParams(ttft_slo_s=100.0, prefill_speed_tok_s=1000.0),
++            "medium": ModelParams(ttft_slo_s=10.0, prefill_speed_tok_s=1000.0),
++        },
++        concurrency_cap=cap,
++        auto_calibrate=False,
++    )
++
++
++def _wait_for(predicate, timeout=5.0):
++    deadline = time.monotonic() + timeout
++    while time.monotonic() < deadline:
++        if predicate():
++            return True
++        time.sleep(0.005)
++    return False
++
++
++def test_single_request_admitted_immediately():
++    arb = SlackArbiter("gpu0", _config(cap=4))
++    ticket = arb.admit("r1", role="lead", model="medium", est_prompt_tokens=10)
++    assert ticket.request_id == "r1"
++    assert ticket.inflight_at_dispatch == 0
++    assert ticket.classified_on_time is True
++    arb.complete(ticket)
++    snap = arb.snapshot()
++    assert snap["admitted"] == 1
++    assert snap["completed"] == 1
++
++
++def test_cap_enforced():
++    arb = SlackArbiter("gpu0", _config(cap=1))
++    t1 = arb.admit("r1", role=None, model="medium", est_prompt_tokens=10)
++    admitted = []
++
++    def _second():
++        t2 = arb.admit("r2", role=None, model="medium", est_prompt_tokens=10)
++        admitted.append(t2)
++
++    th = threading.Thread(target=_second)
++    th.start()
++    # r2 must block while r1 holds the only slot.
++    assert _wait_for(lambda: arb.snapshot()["waiting"] == 1)
++    time.sleep(0.05)
++    assert admitted == []  # still blocked
++    arb.complete(t1)
++    th.join(timeout=5.0)
++    assert len(admitted) == 1
++    assert admitted[0].request_id == "r2"
++
++
++def test_tight_slo_dispatched_before_loose():
++    arb = SlackArbiter("gpu0", _config(cap=1))
++    # Occupy the single slot.
++    t0 = arb.admit("occupier", role=None, model="medium", est_prompt_tokens=10)
++
++    order = []
++    order_lock = threading.Lock()
++
++    def _admit(req_id, model):
++        t = arb.admit(req_id, role=None, model=model, est_prompt_tokens=10)
++        with order_lock:
++            order.append(req_id)
++        # Immediately free the slot so the next waiter proceeds.
++        arb.complete(t)
++
++    loose = threading.Thread(target=_admit, args=("loose_req", "loose"))
++    tight = threading.Thread(target=_admit, args=("tight_req", "tight"))
++    # Start loose first so it registers first; policy (not arrival) must decide.
++    loose.start()
++    assert _wait_for(lambda: arb.snapshot()["waiting"] == 1)
++    tight.start()
++    assert _wait_for(lambda: arb.snapshot()["waiting"] == 2)
++
++    # Release the occupier; the tight-SLO request must win despite arriving second.
++    arb.complete(t0)
++    loose.join(timeout=5.0)
++    tight.join(timeout=5.0)
++    assert order == ["tight_req", "loose_req"]
++
++
++def test_late_request_never_dropped():
++    # A request whose deadline is already impossible is still admitted (as a
++    # deprioritized "late" request), never dropped.
++    cfg = _config(cap=2)
++    cfg.models["impossible"] = ModelParams(ttft_slo_s=0.0, prefill_speed_tok_s=1.0)
++    arb = SlackArbiter("gpu0", cfg)
++    ticket = arb.admit("late1", role=None, model="impossible", est_prompt_tokens=100000)
++    assert ticket.request_id == "late1"
++    assert ticket.classified_on_time is False
++    assert ticket.slack_s < 0
++    arb.complete(ticket)
++    assert arb.snapshot()["deadline_misses"] == 1
++    assert arb.snapshot()["late_admissions"] == 1
++
++
++def test_forced_admission_on_timeout():
++    cfg = _config(cap=1)
++    cfg.max_wait_s = 0.15
++    arb = SlackArbiter("gpu0", cfg)
++    t0 = arb.admit("hold", role=None, model="medium", est_prompt_tokens=10)  # holds slot
++    # Never completed -> second request must fail-open after max_wait_s.
++    t1 = arb.admit("waiter", role=None, model="medium", est_prompt_tokens=10)
++    assert t1.forced is True
++    assert arb.snapshot()["forced_admissions"] == 1
++    arb.complete(t0)
++    arb.complete(t1)
++
++
++def test_registry_shares_instance():
++    reset_registry()
++    cfg = _config(cap=2)
++    a = get_or_create_arbiter("shared", cfg)
++    b = get_or_create_arbiter("shared", cfg)
++    assert a is b
++    reset_registry()
++
++
++def test_calibration_updates_prefill_speed():
++    cfg = ArbiterConfig(
++        default=ModelParams(ttft_slo_s=10.0, prefill_speed_tok_s=1000.0),
++        concurrency_cap=4,
++        auto_calibrate=True,
++        ema_alpha=0.5,
++    )
++    arb = SlackArbiter("gpu0", cfg)
++    ticket = arb.admit("r1", role=None, model=None, est_prompt_tokens=1000)
++    # Observed: 2000 prompt tokens took 1s -> 2000 tok/s. EMA 0.5 * (1000, 2000).
++    arb.complete(ticket, observed_ttfb_s=1.0, observed_prompt_tokens=2000)
++    assert cfg.prefill_speed_tok_s(None) == pytest.approx(1500.0, rel=1e-6)
++
++
++def test_slo_override():
++    arb = SlackArbiter("gpu0", _config(cap=4))
++    ticket = arb.admit(
++        "r1", role=None, model="medium", est_prompt_tokens=10, ttft_slo_s=0.001
++    )
++    # Override forces a tiny deadline -> classified late despite model's 10s SLO.
++    assert ticket.classified_on_time is False
++
++
++def test_model_aware_routing():
++    from kvcached.arbitration.server import ArbiterProxy
++
++    proxy = ArbiterProxy(
++        backends=["m4b=http://127.0.0.1:8000/v1", "m1p7=http://127.0.0.1:8001/v1"],
++        config=_config(cap=4),
++        gpu_key="gpu0",
++    )
++    assert proxy._pick_backend("m4b") == "http://127.0.0.1:8000/v1"
++    assert proxy._pick_backend("m1p7") == "http://127.0.0.1:8001/v1"
++    assert proxy._pick_backend("unknown") in (
++        "http://127.0.0.1:8000/v1",
++        "http://127.0.0.1:8001/v1",
++    )
++    assert proxy._model_routes == {
++        "m4b": "http://127.0.0.1:8000/v1",
++        "m1p7": "http://127.0.0.1:8001/v1",
++    }
+diff --git a/tests/test_arbitration_moore_hodgson.py b/tests/test_arbitration_moore_hodgson.py
+new file mode 100644
+index 0000000..9ff98b7
+--- /dev/null
++++ b/tests/test_arbitration_moore_hodgson.py
+@@ -0,0 +1,115 @@
++# SPDX-FileCopyrightText: Copyright contributors to the kvcached project
++# SPDX-License-Identifier: Apache-2.0
++"""Unit tests for the Moore-Hodgson scheduler (Prism Algorithm 2).
++
++Run with: pytest tests/test_arbitration_moore_hodgson.py
++"""
++
++from __future__ import annotations
++
++from kvcached.arbitration.moore_hodgson import Job, estimate_exec_cost, schedule
++
++
++def _job(id_, exec_cost, deadline, arrival=0.0):
++    return Job(id=id_, arrival=arrival, exec_cost=exec_cost, deadline=deadline)
++
++
++def test_empty():
++    result = schedule([])
++    assert result.on_time == []
++    assert result.late == []
++    assert result.num_late == 0
++
++
++def test_all_fit():
++    # Three short jobs whose cumulative exec time never exceeds any deadline.
++    jobs = [
++        _job("a", 1.0, 10.0),
++        _job("b", 1.0, 10.0),
++        _job("c", 1.0, 10.0),
++    ]
++    result = schedule(jobs, start_time=0.0)
++    assert {j.id for j in result.on_time} == {"a", "b", "c"}
++    assert result.late == []
++    # On-time order is earliest-deadline-first (stable by arrival/id on ties).
++    assert [j.id for j in result.on_time] == ["a", "b", "c"]
++
++
++def test_evicts_longest_execution_job():
++    # a: short tight deadline; b: very long; c: short.
++    # Sorted by deadline: a(d=2), b(d=5), c(d=6).
++    # t after a=1 (<=2 ok); after b=1+5=6 (>5 miss) -> evict longest exec = b.
++    # t rolls back to 1; after c=1+1=2 (<=6 ok).
++    jobs = [
++        _job("a", 1.0, 2.0),
++        _job("b", 5.0, 5.0),
++        _job("c", 1.0, 6.0),
++    ]
++    result = schedule(jobs, start_time=0.0)
++    assert {j.id for j in result.on_time} == {"a", "c"}
++    assert [j.id for j in result.late] == ["b"]
++    assert result.num_late == 1
++
++
++def test_maximizes_on_time_count():
++    # Classic Moore-Hodgson: minimize late count. Including the heavy job forces
++    # the next light job past its deadline; evicting the heavy job (longest exec)
++    # then lets all three light jobs fit. Sorted by deadline:
++    #   heavy(e5,d5), l1(e1,d5.5), l2(e1,d6.5), l3(e1,d7.5)
++    #   heavy -> t=5 (<=5 ok); l1 -> t=6 (>5.5 miss) evict heavy, t=1;
++    #   l2 -> t=2 (<=6.5); l3 -> t=3 (<=7.5).
++    jobs = [
++        _job("heavy", 5.0, 5.0),
++        _job("l1", 1.0, 5.5),
++        _job("l2", 1.0, 6.5),
++        _job("l3", 1.0, 7.5),
++    ]
++    result = schedule(jobs, start_time=0.0)
++    assert {j.id for j in result.on_time} == {"l1", "l2", "l3"}
++    assert [j.id for j in result.late] == ["heavy"]
++
++
++def test_dispatch_order_on_time_before_late():
++    jobs = [
++        _job("a", 1.0, 2.0),
++        _job("b", 5.0, 5.0),
++        _job("c", 1.0, 6.0),
++    ]
++    result = schedule(jobs, start_time=0.0)
++    order = [sj.job.id for sj in result.ordered]
++    # on-time (EDF: a, c) then late (b)
++    assert order == ["a", "c", "b"]
++    assert result.ordered[-1].on_time is False
++
++
++def test_slack_sign():
++    # Tight job gets small/negative slack, loose job positive.
++    jobs = [
++        _job("tight", 2.0, 2.5),
++        _job("loose", 1.0, 100.0),
++    ]
++    result = schedule(jobs, start_time=0.0)
++    by_id = {sj.job.id: sj for sj in result.ordered}
++    # tight dispatched first at t=0: slack = 2.5 - (0 + 2) = 0.5
++    assert abs(by_id["tight"].slack - 0.5) < 1e-9
++    # loose dispatched at t=2: slack = 100 - (2 + 1) = 97
++    assert abs(by_id["loose"].slack - 97.0) < 1e-9
++
++
++def test_estimate_exec_cost():
++    assert estimate_exec_cost(3000, 3000.0) == 1.0
++    assert estimate_exec_cost(0, 3000.0) == 0.0
++
++
++def test_estimate_exec_cost_rejects_bad_speed():
++    import pytest
++
++    with pytest.raises(ValueError):
++        estimate_exec_cost(100, 0.0)
++
++
++def test_start_time_shifts_feasibility():
++    # A job that fits from t=0 misses when the machine starts late.
++    jobs = [_job("x", 1.0, 1.5, arrival=0.0)]
++    assert schedule(jobs, start_time=0.0).num_late == 0
++    assert schedule(jobs, start_time=1.0).num_late == 1

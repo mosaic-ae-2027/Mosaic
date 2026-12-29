@@ -1,0 +1,92 @@
+{
+  "actuation": null,
+  "artifact_digest": "71fcad376c358df4969923dd35af1e773b0cf38ed88ced1dea5cacb2d0eb5968",
+  "confidence_calibration": {
+    "actuation": null,
+    "adaptive_use": "ZETA2_CONFIDENCE_SPENDING_BY_FIXED_BATCH_LOOK",
+    "anchors": [
+      {
+        "extent_value": 8192,
+        "mean_recovery_seconds_interval": [
+          0.0,
+          8.0
+        ],
+        "sample_count": 2,
+        "sample_variance_seconds_squared": 2.442279845407979e-06,
+        "truncated_mean_seconds": 0.6552918839999999,
+        "width_seconds": 8.0
+      },
+      {
+        "extent_value": 16384,
+        "mean_recovery_seconds_interval": [
+          0.0,
+          8.0
+        ],
+        "sample_count": 2,
+        "sample_variance_seconds_squared": 0.010316014655750178,
+        "truncated_mean_seconds": 1.5215428345,
+        "width_seconds": 8.0
+      }
+    ],
+    "calibration_recovery_mechanism": "DISCARD_THEN_PREFIX_RECOMPUTE",
+    "calibration_upper_bounds_all_runtime_mechanisms": true,
+    "component_id": "opencode-parent-qwen3-8b",
+    "confidence_cell_delta": 0.05,
+    "confidence_family_delta": 0.05,
+    "confidence_family_digest": "5489b7d3fa614866bd50b22916608d3fbec0e59260c9eedc938c022eadd60920",
+    "confidence_method": "TWO_SIDED_EMPIRICAL_BERNSTEIN_UNION_BOUND_OVER_ANCHORS_AND_FIXED_BATCH_LOOKS",
+    "confidence_round_index": 0,
+    "estimand": "EXPECTED_MIN_RECOVERY_DELAY_AND_CONTROL_HORIZON",
+    "extent_support": [
+      8192,
+      16384
+    ],
+    "extent_unit": "TOKENS",
+    "monotone_non_decreasing_in_extent": true,
+    "objective_horizon_state_digest": "4b438baa20ba1918c1cd1c4dabf96c3f319a05a45ce80eaf8ba5ab1b5c868d6e",
+    "out_of_range_policy": "CALIBRATION_MISSING",
+    "per_anchor_delta": 0.01519817754635067,
+    "recovery_class": "HOST_ELIGIBLE_WITH_DISCARD_FALLBACK",
+    "recovery_class_contract_digest": "e41174028015b335f90450342606c9ec8b832ea02684e238b442819fe6412b3b",
+    "recovery_horizon_seconds": 8.0,
+    "round_delta": 0.03039635509270134,
+    "sample_assumption": "INDEPENDENT_MATCHED_FRESH_SESSION_PAIRS_WITH_FIXED_INPUT_SHAPE",
+    "sample_count": 4,
+    "schema_version": "ame.recovery-mean-calibration.v2",
+    "uses_end_to_end_task_outcome": false
+  },
+  "global_budget_curve_points": 0,
+  "recovery_time_envelopes": [
+    {
+      "above_maximum_policy": "FINITE_HORIZON_UNIVERSAL_BOUNDS",
+      "below_minimum_policy": "MONOTONE_UPPER_CLAMP_TO_MINIMUM_ZERO_LOWER",
+      "calibration_digest": "13a1c88cf9f075bb0bbb8559898f0b0529db8c6e4a41232a190cb239ca1ee7c9",
+      "calibration_horizon_seconds": 8.0,
+      "component_id": "opencode-parent-qwen3-8b",
+      "extent_unit": "TOKENS",
+      "fixed_lower_seconds": 0.0,
+      "fixed_upper_seconds": 8.0,
+      "maximum_extent": 16384,
+      "minimum_extent": 8192,
+      "per_extent_lower_seconds": 0.0,
+      "per_extent_upper_seconds": 0.0,
+      "recovery_class": "HOST_ELIGIBLE_WITH_DISCARD_FALLBACK",
+      "schema_version": "ame.recovery-time-envelope.v1"
+    }
+  ],
+  "runtime_uses_point_estimate": false,
+  "schema_version": "ame.exact-v2-recovery-envelope-artifact.v1",
+  "source_probe_contract": {
+    "contract_digest": "75279b64522a356a50fb430d91353262b9cd4fea8e733c591d94e7193bd8d4bd",
+    "path": "ae/calibration/parent-recovery-probe-contract.json",
+    "sha256": "0c1d739174523caa59d40feb3ed83f0b32b03bf898df0ecbdaec4f3f806ff268"
+  },
+  "source_probe_result": {
+    "method_source_manifest_digest": "eb610fd76e3fd743a393a90d7d4804817e95939bec7f52518c8b29799f2f778c",
+    "path": "ae/calibration/opencode_parent_recovery_probe.json",
+    "run_id": "qwen8b-v14-recovery-r0-20260811",
+    "sha256": "3dec9320d553a8bbf3e1e71cb4eeeaa9359a53a5bc2521e4f6eb6308fbbac0d7"
+  },
+  "uses_task_outcome": false,
+  "valid": true
+}

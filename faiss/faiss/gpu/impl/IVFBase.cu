@@ -1,0 +1,1099 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+#include <faiss/gpu/GpuIndex.h>
+#include <faiss/gpu/GpuIndexFlat.h>
+#include <faiss/gpu/GpuResources.h>
+#include <faiss/gpu/impl/RemapIndices.h>
+#include <faiss/gpu/utils/DeviceUtils.h>
+#include <faiss/invlists/InvertedLists.h>
+#include <thrust/host_vector.h>
+#include <faiss/gpu/impl/FlatIndex.cuh>
+#include <faiss/gpu/impl/IVFAppend.cuh>
+#include <faiss/gpu/impl/IVFBase.cuh>
+#include <faiss/gpu/utils/CopyUtils.cuh>
+#include <faiss/gpu/utils/DeviceDefs.cuh>
+#include <faiss/gpu/utils/HostTensor.cuh>
+#include <faiss/gpu/utils/ThrustUtils.cuh>
+#include <limits>
+#include <unordered_map>
+
+namespace faiss {
+namespace gpu {
+
+IVFBase::DeviceIVFList::DeviceIVFList(GpuResources* res, const AllocInfo& info)
+        : data(res, info), numVecs(0) {}
+
+IVFBase::IVFBase(
+        GpuResources* resources,
+        int dim,
+        idx_t nlist,
+        faiss::MetricType metric,
+        float metricArg,
+        bool useResidual,
+        bool interleavedLayout,
+        IndicesOptions indicesOptions,
+        MemorySpace space)
+        : resources_(resources),
+          metric_(metric),
+          metricArg_(metricArg),
+          dim_(dim),
+          numLists_(nlist),
+          useResidual_(useResidual),
+          interleavedLayout_(interleavedLayout),
+          indicesOptions_(indicesOptions),
+          space_(space),
+          // These three nlist-sized tables are fixed IVF metadata, not
+          // evictable list payload. Keeping them out of the elastic domain
+          // lets Budget=0 release every pool extent while search can still
+          // represent all lists as non-resident.
+          deviceListDataPointers_(
+                  resources,
+                  AllocInfo(
+                          AllocType::Other,
+                          getCurrentDevice(),
+                          space,
+                          resources->getDefaultStreamCurrentDevice())),
+          deviceListIndexPointers_(
+                  resources,
+                  AllocInfo(
+                          AllocType::Other,
+                          getCurrentDevice(),
+                          space,
+                          resources->getDefaultStreamCurrentDevice())),
+          deviceListLengths_(
+                  resources,
+                  AllocInfo(
+                          AllocType::Other,
+                          getCurrentDevice(),
+                          space,
+                          resources->getDefaultStreamCurrentDevice())),
+          maxListLength_(0) {
+    reset();
+}
+
+IVFBase::~IVFBase() {}
+
+void IVFBase::reserveMemory(idx_t numVecs) {
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    auto vecsPerList = numVecs / deviceListData_.size();
+    if (vecsPerList < 1) {
+        return;
+    }
+
+    auto bytesPerDataList = getGpuVectorsEncodingSize_(vecsPerList);
+
+    for (auto& list : deviceListData_) {
+        list->data.reserve(bytesPerDataList, stream);
+    }
+
+    if ((indicesOptions_ == INDICES_32_BIT) ||
+        (indicesOptions_ == INDICES_64_BIT)) {
+        // Reserve for index lists as well
+        size_t bytesPerIndexList = vecsPerList *
+                (indicesOptions_ == INDICES_32_BIT ? sizeof(int)
+                                                   : sizeof(idx_t));
+
+        for (auto& list : deviceListIndices_) {
+            list->data.reserve(bytesPerIndexList, stream);
+        }
+    }
+
+    // Update device info for all lists, since the base pointers may
+    // have changed
+    updateDeviceListInfo_(stream);
+}
+
+void IVFBase::reset() {
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    deviceListData_.clear();
+    deviceListIndices_.clear();
+    deviceListDataPointers_.clear();
+    deviceListIndexPointers_.clear();
+    deviceListLengths_.clear();
+    listOffsetToUserIndex_.clear();
+
+    auto info =
+            AllocInfo(AllocType::IVFLists, getCurrentDevice(), space_, stream);
+
+    for (idx_t i = 0; i < numLists_; ++i) {
+        deviceListData_.emplace_back(
+                std::unique_ptr<DeviceIVFList>(
+                        new DeviceIVFList(resources_, info)));
+
+        deviceListIndices_.emplace_back(
+                std::unique_ptr<DeviceIVFList>(
+                        new DeviceIVFList(resources_, info)));
+
+        listOffsetToUserIndex_.emplace_back(std::vector<idx_t>());
+    }
+
+    deviceListDataPointers_.resize(numLists_, stream);
+    deviceListDataPointers_.setAll(nullptr, stream);
+
+    deviceListIndexPointers_.resize(numLists_, stream);
+    deviceListIndexPointers_.setAll(nullptr, stream);
+
+    deviceListLengths_.resize(numLists_, stream);
+    deviceListLengths_.setAll(0, stream);
+
+    maxListLength_ = 0;
+}
+
+/// NOTE: This function is used to evict a single IVF list from GPU memory and return reclaimed bytes
+size_t IVFBase::evictList(idx_t listId) {
+    FAISS_THROW_IF_NOT_FMT(
+            listId < numLists_,
+            "IVF list %ld is out of bounds (%ld lists total)",
+            listId,
+            numLists_);
+
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    auto& listData = deviceListData_[listId];
+    auto& listIndices = deviceListIndices_[listId];
+
+    size_t reclaimed = listData->data.capacity() + listIndices->data.capacity();
+
+    listData->data.clear();
+    listIndices->data.clear();
+    listData->numVecs = 0;
+    listIndices->numVecs = 0;
+
+    if (indicesOptions_ == INDICES_CPU) {
+        FAISS_ASSERT(listId < listOffsetToUserIndex_.size());
+        listOffsetToUserIndex_[listId].clear();
+    }
+
+    // Update device-side info for this list
+    updateDeviceListInfo_({listId}, stream);
+
+    return reclaimed;
+}
+
+/// NOTE: This function is used to check if a single IVF list is on GPU (for page-fault style management)
+bool IVFBase::isListOnGpu(idx_t listId) const {
+    FAISS_THROW_IF_NOT_FMT(
+            listId < numLists_,
+            "IVF list %ld is out of bounds (%ld lists total)",
+            listId,
+            numLists_);
+
+    // A list is considered "on GPU" if it has data allocated
+    // An evicted list will have numVecs = 0 and empty data
+    return deviceListData_[listId]->numVecs > 0 ||
+           deviceListData_[listId]->data.size() > 0;
+}
+
+const void* IVFBase::getListGpuDataPtr(idx_t listId) const {
+    if (listId < 0 || listId >= numLists_) {
+        return nullptr;
+    }
+    return static_cast<const void*>(deviceListData_[listId]->data.data());
+}
+
+const void* IVFBase::getListGpuIndicesPtr(idx_t listId) const {
+    if (listId < 0 || listId >= numLists_) {
+        return nullptr;
+    }
+    return static_cast<const void*>(deviceListIndices_[listId]->data.data());
+}
+
+void IVFBase::addGpuFormattedVectorsToList_(
+        idx_t listId,
+        const void* gpuFormatCodes,
+        const void* gpuFormatIndices,
+        idx_t numVecs,
+        size_t codesSizeBytes) {
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    FAISS_ASSERT(listId < deviceListData_.size());
+    auto& listCodes = deviceListData_[listId];
+    FAISS_ASSERT(listCodes->data.size() == 0);
+    FAISS_ASSERT(listCodes->numVecs == 0);
+
+    if (numVecs == 0) {
+        return;
+    }
+
+    // Direct append from device pointer — no CPU-format translation needed.
+    // DeviceVector::append detects device pointers and uses D2D copy,
+    // which routes via NVLink when peer access is enabled.
+    listCodes->data.append(
+            static_cast<const uint8_t*>(gpuFormatCodes),
+            codesSizeBytes,
+            stream,
+            true /* exact reserved size */);
+    listCodes->numVecs = numVecs;
+
+    // Handle indices: append from device pointer
+    auto& listIndices = deviceListIndices_[listId];
+    FAISS_ASSERT(listIndices->data.size() == 0);
+
+    if (indicesOptions_ == INDICES_32_BIT) {
+        FAISS_THROW_IF_NOT_MSG(
+                gpuFormatIndices,
+                "addGpuFormattedVectorsToList_: 32-bit indices require a GPU indices pointer");
+        listIndices->data.append(
+                static_cast<const uint8_t*>(gpuFormatIndices),
+                numVecs * sizeof(int),
+                stream,
+                true);
+        deviceListIndexPointers_.setAt(
+                listId, (void*)listIndices->data.data(), stream);
+    } else if (indicesOptions_ == INDICES_64_BIT) {
+        FAISS_THROW_IF_NOT_MSG(
+                gpuFormatIndices,
+                "addGpuFormattedVectorsToList_: 64-bit indices require a GPU indices pointer");
+        listIndices->data.append(
+                static_cast<const uint8_t*>(gpuFormatIndices),
+                numVecs * sizeof(idx_t),
+                stream,
+                true);
+        deviceListIndexPointers_.setAt(
+                listId, (void*)listIndices->data.data(), stream);
+    }
+    // INDICES_IVF: no separate index storage needed
+    listIndices->numVecs = numVecs;
+
+    deviceListDataPointers_.setAt(
+            listId, (void*)listCodes->data.data(), stream);
+    deviceListLengths_.setAt(listId, numVecs, stream);
+
+    maxListLength_ = std::max(maxListLength_, numVecs);
+}
+
+/// NOTE: This function is used to find missing lists for auto-fetch
+std::vector<idx_t> IVFBase::findMissingLists(
+        const std::vector<idx_t>& listIds) const {
+    std::vector<idx_t> missing;
+    missing.reserve(listIds.size());
+
+    for (auto listId : listIds) {
+        if (listId < 0 || listId >= numLists_) {
+            // Invalid list ID, skip
+            continue;
+        }
+        if (!isListOnGpu(listId)) {
+            missing.push_back(listId);
+        }
+    }
+
+    return missing;
+}
+
+idx_t IVFBase::getDim() const {
+    return dim_;
+}
+
+size_t IVFBase::reclaimMemory() {
+    // Reclaim all unused memory exactly
+    return reclaimMemory_(true);
+}
+
+size_t IVFBase::reclaimMemory_(bool exact) {
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    size_t totalReclaimed = 0;
+
+    for (idx_t i = 0; i < deviceListData_.size(); ++i) {
+        auto& data = deviceListData_[i]->data;
+        totalReclaimed += data.reclaim(exact, stream);
+
+        deviceListDataPointers_.setAt(i, (void*)data.data(), stream);
+    }
+
+    for (idx_t i = 0; i < deviceListIndices_.size(); ++i) {
+        auto& indices = deviceListIndices_[i]->data;
+        totalReclaimed += indices.reclaim(exact, stream);
+
+        deviceListIndexPointers_.setAt(i, (void*)indices.data(), stream);
+    }
+
+    // Update device info for all lists, since the base pointers may
+    // have changed
+    updateDeviceListInfo_(stream);
+
+    return totalReclaimed;
+}
+
+void IVFBase::updateDeviceListInfo_(cudaStream_t stream) {
+    std::vector<idx_t> listIds(deviceListData_.size());
+    for (idx_t i = 0; i < deviceListData_.size(); ++i) {
+        listIds[i] = i;
+    }
+
+    updateDeviceListInfo_(listIds, stream);
+}
+
+void IVFBase::updateDeviceListInfo_(
+        const std::vector<idx_t>& listIds,
+        cudaStream_t stream) {
+    idx_t listSize = listIds.size();
+    HostTensor<idx_t, 1, true> hostListsToUpdate({listSize});
+    HostTensor<idx_t, 1, true> hostNewListLength({listSize});
+    HostTensor<void*, 1, true> hostNewDataPointers({listSize});
+    HostTensor<void*, 1, true> hostNewIndexPointers({listSize});
+
+    for (idx_t i = 0; i < listSize; ++i) {
+        auto listId = listIds[i];
+        auto& data = deviceListData_[listId];
+        auto& indices = deviceListIndices_[listId];
+
+        hostListsToUpdate[i] = listId;
+        hostNewListLength[i] = data->numVecs;
+        hostNewDataPointers[i] = data->data.data();
+        hostNewIndexPointers[i] = indices->data.data();
+    }
+
+    // Copy the above update sets to the GPU
+    DeviceTensor<idx_t, 1, true> listsToUpdate(
+            resources_,
+            makeTempAlloc(AllocType::Other, stream),
+            hostListsToUpdate);
+    DeviceTensor<idx_t, 1, true> newListLength(
+            resources_,
+            makeTempAlloc(AllocType::Other, stream),
+            hostNewListLength);
+    DeviceTensor<void*, 1, true> newDataPointers(
+            resources_,
+            makeTempAlloc(AllocType::Other, stream),
+            hostNewDataPointers);
+    DeviceTensor<void*, 1, true> newIndexPointers(
+            resources_,
+            makeTempAlloc(AllocType::Other, stream),
+            hostNewIndexPointers);
+
+    // Update all pointers to the lists on the device that may have
+    // changed
+    runUpdateListPointers(
+            listsToUpdate,
+            newListLength,
+            newDataPointers,
+            newIndexPointers,
+            deviceListLengths_,
+            deviceListDataPointers_,
+            deviceListIndexPointers_,
+            stream);
+}
+
+idx_t IVFBase::getNumLists() const {
+    return numLists_;
+}
+
+idx_t IVFBase::getListLength(idx_t listId) const {
+    FAISS_THROW_IF_NOT_FMT(
+            listId < numLists_,
+            "IVF list %ld is out of bounds (%ld lists total)",
+            listId,
+            numLists_);
+    FAISS_ASSERT(listId < deviceListLengths_.size());
+    FAISS_ASSERT(listId < deviceListData_.size());
+
+    return deviceListData_[listId]->numVecs;
+}
+
+std::vector<idx_t> IVFBase::getListIndices(idx_t listId) const {
+    FAISS_THROW_IF_NOT_FMT(
+            listId < numLists_,
+            "IVF list %ld is out of bounds (%ld lists total)",
+            listId,
+            numLists_);
+    FAISS_ASSERT(listId < deviceListData_.size());
+    FAISS_ASSERT(listId < deviceListLengths_.size());
+
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    if (indicesOptions_ == INDICES_32_BIT) {
+        // The data is stored as int32 on the GPU
+        FAISS_ASSERT(listId < deviceListIndices_.size());
+
+        auto intInd = deviceListIndices_[listId]->data.copyToHost<int>(stream);
+
+        std::vector<idx_t> out(intInd.size());
+        for (size_t i = 0; i < intInd.size(); ++i) {
+            out[i] = (idx_t)intInd[i];
+        }
+
+        return out;
+    } else if (indicesOptions_ == INDICES_64_BIT) {
+        // The data is stored as int64 on the GPU
+        FAISS_ASSERT(listId < deviceListIndices_.size());
+
+        return deviceListIndices_[listId]->data.copyToHost<idx_t>(stream);
+    } else if (indicesOptions_ == INDICES_CPU) {
+        // The data is not stored on the GPU
+        FAISS_ASSERT(listId < listOffsetToUserIndex_.size());
+
+        auto& userIds = listOffsetToUserIndex_[listId];
+
+        // We should have the same number of indices on the CPU as we do vectors
+        // encoded on the GPU
+        FAISS_ASSERT(userIds.size() == deviceListData_[listId]->numVecs);
+
+        // this will return a copy
+        return userIds;
+    } else {
+        // unhandled indices type (includes INDICES_IVF)
+        FAISS_ASSERT(false);
+        return std::vector<idx_t>();
+    }
+}
+
+std::vector<uint8_t> IVFBase::getListVectorData(idx_t listId, bool gpuFormat)
+        const {
+    FAISS_THROW_IF_NOT_FMT(
+            listId < numLists_,
+            "IVF list %ld is out of bounds (%ld lists total)",
+            listId,
+            numLists_);
+    FAISS_ASSERT(listId < deviceListData_.size());
+    FAISS_ASSERT(listId < deviceListLengths_.size());
+
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    auto& list = deviceListData_[listId];
+    auto gpuCodes = list->data.copyToHost<uint8_t>(stream);
+
+    if (gpuFormat) {
+        return gpuCodes;
+    } else {
+        // The GPU layout may be different than the CPU layout (e.g., vectors
+        // rather than dimensions interleaved), translate back if necessary
+        return translateCodesFromGpu_(std::move(gpuCodes), list->numVecs);
+    }
+}
+
+// Double-buffered pinned-memory pipeline to accelerate CPU->GPU bulk transfers.
+// Technique 1: Use pinned staging buffers as cudaMemcpyAsync sources to avoid pageable bounce buffers,
+//              improving PCIe bandwidth utilization from ~50% to near peak (true async DMA).
+// Technique 2: Ping-pong double buffering: while CPU converts list[i+1], asyncCopyStream DMAs list[i] in parallel,
+//              eliminating serial stalls between translateCodesToGpu_ and DMA.
+// If asyncCopyStream == defaultStream (e.g., user-overridden stream), fall back to the original serial path.
+void IVFBase::copyInvertedListsFrom(const InvertedLists* ivf) {
+    idx_t nlist = ivf ? ivf->nlist : 0;
+    if (nlist == 0) return;
+
+    cudaStream_t copyStream = resources_->getAsyncCopyStreamCurrentDevice();
+    cudaStream_t defaultStream = resources_->getDefaultStreamCurrentDevice();
+
+    // If both streams are identical (user overrode stream via setDefaultStream), fall back to the serial path for correctness.
+    if (copyStream == defaultStream) {
+        for (idx_t i = 0; i < nlist; ++i) {
+            addEncodedVectorsToList_(
+                    i, ivf->get_codes(i), ivf->get_ids(i), ivf->list_size(i));
+        }
+        return;
+    }
+
+    // Phase 1: Pre-scan maximum list vector count to size the pinned staging buffers.
+    idx_t maxListVecs = 0;
+    for (idx_t i = 0; i < nlist; ++i) {
+        maxListVecs = std::max(maxListVecs, static_cast<idx_t>(ivf->list_size(i)));
+    }
+    if (maxListVecs == 0) return; // All lists are empty; nothing to transfer.
+
+    size_t maxGpuBytes = getGpuVectorsEncodingSize_(maxListVecs);
+
+    // Phase 2: Allocate two pinned staging buffers.
+    // cudaHostAllocDefault: accessible from any CUDA stream for true async DMA.
+    uint8_t* pinnedBufs[2] = {nullptr, nullptr};
+    CUDA_VERIFY(cudaHostAlloc(
+            (void**)&pinnedBufs[0], maxGpuBytes, cudaHostAllocDefault));
+    CUDA_VERIFY(cudaHostAlloc(
+            (void**)&pinnedBufs[1], maxGpuBytes, cudaHostAllocDefault));
+
+    // Disable timing to reduce event overhead (used only for cross-stream dependencies).
+    cudaEvent_t dmaComplete[2];
+    CUDA_VERIFY(cudaEventCreateWithFlags(
+            &dmaComplete[0], cudaEventDisableTiming));
+    CUDA_VERIFY(cudaEventCreateWithFlags(
+            &dmaComplete[1], cudaEventDisableTiming));
+
+    // Pre-record both events so the initial cudaEventSynchronize does not block on an unrecorded event.
+    CUDA_VERIFY(cudaEventRecord(dmaComplete[0], copyStream));
+    CUDA_VERIFY(cudaEventRecord(dmaComplete[1], copyStream));
+    CUDA_VERIFY(cudaStreamSynchronize(copyStream));
+
+    // Phase 3: Double-buffered pipeline main loop.
+    // Steady-state overlap: CPU converts list[i+1] while GPU DMAs list[i] asynchronously on copyStream.
+    int cur = 0;
+    for (idx_t listId = 0; listId < nlist; ++listId) {
+        idx_t numVecs = ivf->list_size(listId);
+        if (numVecs == 0) continue;
+
+        auto gpuBytes = getGpuVectorsEncodingSize_(numVecs);
+        auto cpuBytes = getCpuVectorsEncodingSize_(numVecs);
+
+        // Host-side wait: ensure the previous DMA from pinnedBufs[cur] has finished before overwriting.
+        // For the first two iterations dmaComplete is pre-recorded, so cudaEventSynchronize returns immediately.
+        CUDA_VERIFY(cudaEventSynchronize(dmaComplete[cur]));
+
+        // Host-side layout conversion: CPU layout -> GPU interleaved layout, written into the pinned buffer.
+        // This host conversion overlaps with the in-flight GPU DMA from the other pinned buffer.
+        {
+            std::vector<uint8_t> cpuCodes(cpuBytes);
+            std::memcpy(cpuCodes.data(), ivf->get_codes(listId), cpuBytes);
+            auto translated = translateCodesToGpu_(std::move(cpuCodes), numVecs);
+            std::memcpy(pinnedBufs[cur], translated.data(), gpuBytes);
+        }
+
+        // Allocate GPU storage and issue true async DMA from the pinned buffer (returns immediately).
+        auto& listCodes = deviceListData_[listId];
+        FAISS_ASSERT(listCodes->data.size() == 0);
+        FAISS_ASSERT(listCodes->numVecs == 0);
+        listCodes->data.append(
+                pinnedBufs[cur],
+                gpuBytes,
+                copyStream,
+                true /* exact reserved size */);
+        listCodes->numVecs = numVecs;
+
+        // Record DMA completion event and make defaultStream wait before consuming the data.
+        CUDA_VERIFY(cudaEventRecord(dmaComplete[cur], copyStream));
+        CUDA_VERIFY(cudaStreamWaitEvent(defaultStream, dmaComplete[cur], 0));
+
+        // Index upload: ~1/D the size of codes (768x smaller for D=768);
+        // keep the defaultStream + pageable path, which stages internally and returns synchronously.
+        addIndicesFromCpu_(listId, ivf->get_ids(listId), numVecs);
+
+        // Update device pointer table on defaultStream (ordered after waitEvent).
+        deviceListDataPointers_.setAt(
+                listId, (void*)listCodes->data.data(), defaultStream);
+        deviceListLengths_.setAt(listId, numVecs, defaultStream);
+
+        // Update global max list length required by multi-pass scan kernels.
+        maxListLength_ = std::max(maxListLength_, numVecs);
+
+        cur ^= 1; // Swap to the other pinned staging buffer.
+    }
+
+    // Wait for all DMAs on copyStream to finish before freeing pinned buffers to avoid use-after-free.
+    CUDA_VERIFY(cudaStreamSynchronize(copyStream));
+
+    CUDA_VERIFY(cudaFreeHost(pinnedBufs[0]));
+    CUDA_VERIFY(cudaFreeHost(pinnedBufs[1]));
+    CUDA_VERIFY(cudaEventDestroy(dmaComplete[0]));
+    CUDA_VERIFY(cudaEventDestroy(dmaComplete[1]));
+}
+
+void IVFBase::copyInvertedListsTo(InvertedLists* ivf) {
+    for (idx_t i = 0; i < numLists_; ++i) {
+        auto listIndices = getListIndices(i);
+        auto listData = getListVectorData(i, false);
+
+        ivf->add_entries(
+                i, listIndices.size(), listIndices.data(), listData.data());
+    }
+}
+
+/// NOTE: This function is used to add a single list from CPU-encoded data into an empty GPU list
+void IVFBase::addEncodedVectorsToListFromCpu(
+        idx_t listId,
+        const void* codes,
+        const idx_t* indices,
+        idx_t numVecs) {
+    addEncodedVectorsToList_(listId, codes, indices, numVecs);
+}
+
+void IVFBase::reconstruct_n(idx_t i0, idx_t n, float* out) {
+    FAISS_THROW_MSG("not implemented");
+}
+
+void IVFBase::addEncodedVectorsToList_(
+        idx_t listId,
+        const void* codes,
+        const idx_t* indices,
+        idx_t numVecs) {
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    // This list must already exist
+    FAISS_ASSERT(listId < deviceListData_.size());
+
+    // This list must currently be empty
+    auto& listCodes = deviceListData_[listId];
+    FAISS_ASSERT(listCodes->data.size() == 0);
+    FAISS_ASSERT(listCodes->numVecs == 0);
+
+    // If there's nothing to add, then there's nothing we have to do
+    if (numVecs == 0) {
+        return;
+    }
+
+    // The GPU might have a different layout of the memory
+    auto gpuListSizeInBytes = getGpuVectorsEncodingSize_(numVecs);
+    auto cpuListSizeInBytes = getCpuVectorsEncodingSize_(numVecs);
+
+    // Translate the codes as needed to our preferred form
+    std::vector<uint8_t> codesV(cpuListSizeInBytes);
+    std::memcpy(codesV.data(), codes, cpuListSizeInBytes);
+    auto translatedCodes = translateCodesToGpu_(std::move(codesV), numVecs);
+
+    listCodes->data.append(
+            translatedCodes.data(),
+            gpuListSizeInBytes,
+            stream,
+            true /* exact reserved size */);
+    listCodes->numVecs = numVecs;
+
+    // Handle the indices as well
+    addIndicesFromCpu_(listId, indices, numVecs);
+
+    deviceListDataPointers_.setAt(
+            listId, (void*)listCodes->data.data(), stream);
+    deviceListLengths_.setAt(listId, numVecs, stream);
+
+    // We update this as well, since the multi-pass algorithm uses it
+    maxListLength_ = std::max(maxListLength_, numVecs);
+}
+
+void IVFBase::addIndicesFromCpu_(
+        idx_t listId,
+        const idx_t* indices,
+        idx_t numVecs) {
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    // This list must currently be empty
+    auto& listIndices = deviceListIndices_[listId];
+    FAISS_ASSERT(listIndices->data.size() == 0);
+    FAISS_ASSERT(listIndices->numVecs == 0);
+
+    if (indicesOptions_ == INDICES_32_BIT) {
+        // Make sure that all indices are in bounds
+        std::vector<int> indices32(numVecs);
+        for (idx_t i = 0; i < numVecs; ++i) {
+            auto ind = indices[i];
+            FAISS_ASSERT(ind <= (idx_t)std::numeric_limits<int>::max());
+            indices32[i] = (int)ind;
+        }
+
+        static_assert(sizeof(int) == 4, "");
+
+        listIndices->data.append(
+                (uint8_t*)indices32.data(),
+                numVecs * sizeof(int),
+                stream,
+                true /* exact reserved size */);
+
+        // We have added the given indices to the raw data vector; update the
+        // count as well
+        listIndices->numVecs = numVecs;
+    } else if (indicesOptions_ == INDICES_64_BIT) {
+        listIndices->data.append(
+                (uint8_t*)indices,
+                numVecs * sizeof(idx_t),
+                stream,
+                true /* exact reserved size */);
+
+        // We have added the given indices to the raw data vector; update the
+        // count as well
+        listIndices->numVecs = numVecs;
+    } else if (indicesOptions_ == INDICES_CPU) {
+        // indices are stored on the CPU
+        FAISS_ASSERT(listId < listOffsetToUserIndex_.size());
+
+        auto& userIndices = listOffsetToUserIndex_[listId];
+        userIndices.insert(userIndices.begin(), indices, indices + numVecs);
+    } else {
+        // indices are not stored
+        FAISS_ASSERT(indicesOptions_ == INDICES_IVF);
+    }
+
+    deviceListIndexPointers_.setAt(
+            listId, (void*)listIndices->data.data(), stream);
+}
+
+void IVFBase::updateQuantizer(Index* quantizer) {
+    FAISS_THROW_IF_NOT(quantizer->is_trained);
+
+    // Must match our basic IVF parameters
+    FAISS_THROW_IF_NOT(quantizer->d == getDim());
+    FAISS_THROW_IF_NOT(quantizer->ntotal == getNumLists());
+
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    // If the index instance is a GpuIndexFlat, then we can use direct access to
+    // the centroids within.
+    auto gpuQ = dynamic_cast<GpuIndexFlat*>(quantizer);
+    if (gpuQ) {
+        auto gpuData = gpuQ->getGpuData();
+
+        if (gpuData->getUseFloat16()) {
+            // The FlatIndex keeps its data in float16; we need to reconstruct
+            // as float32 and store locally
+            DeviceTensor<float, 2, true> centroids(
+                    resources_,
+                    makeSpaceAlloc(AllocType::FlatData, space_, stream),
+                    {getNumLists(), getDim()});
+
+            gpuData->reconstruct(0, gpuData->getSize(), centroids);
+
+            ivfCentroids_ = std::move(centroids);
+        } else {
+            // The FlatIndex keeps its data in float32, so we can merely
+            // reference it
+            auto ref32 = gpuData->getVectorsFloat32Ref();
+
+            // Create a DeviceTensor that merely references, doesn't own the
+            // data
+            auto refOnly = DeviceTensor<float, 2, true>(
+                    ref32.data(), {ref32.getSize(0), ref32.getSize(1)});
+
+            ivfCentroids_ = std::move(refOnly);
+        }
+    } else {
+        // Otherwise, we need to reconstruct all vectors from the index and copy
+        // them to the GPU, in order to have access as needed for residual
+        // computation
+        auto vecs = std::vector<float>(getNumLists() * getDim());
+        quantizer->reconstruct_n(0, quantizer->ntotal, vecs.data());
+
+        // Copy to a new DeviceTensor; this will own the data
+        DeviceTensor<float, 2, true> centroids(
+                resources_,
+                makeSpaceAlloc(AllocType::FlatData, space_, stream),
+                {quantizer->ntotal, quantizer->d});
+        centroids.copyFrom(vecs, stream);
+
+        ivfCentroids_ = std::move(centroids);
+    }
+}
+
+void IVFBase::searchCoarseQuantizer_(
+        Index* coarseQuantizer,
+        int nprobe,
+        // Guaranteed to be on device
+        Tensor<float, 2, true>& vecs,
+        Tensor<float, 2, true>& distances,
+        Tensor<idx_t, 2, true>& indices,
+        Tensor<float, 3, true>* residuals,
+        Tensor<float, 3, true>* centroids) {
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    // The provided IVF quantizer may be CPU or GPU resident.
+    // If GPU resident, we can simply call it passing the above output device
+    // pointers.
+    auto gpuQuantizer = tryCastGpuIndex(coarseQuantizer);
+    if (gpuQuantizer) {
+        // We can pass device pointers directly
+        gpuQuantizer->search(
+                vecs.getSize(0),
+                vecs.data(),
+                nprobe,
+                distances.data(),
+                indices.data());
+
+        if (residuals) {
+            gpuQuantizer->compute_residual_n(
+                    vecs.getSize(0) * nprobe,
+                    vecs.data(),
+                    residuals->data(),
+                    indices.data());
+        }
+
+        if (centroids) {
+            gpuQuantizer->reconstruct_batch(
+                    vecs.getSize(0) * nprobe,
+                    indices.data(),
+                    centroids->data());
+        }
+    } else {
+        // temporary host storage for querying a CPU index
+        auto cpuVecs = toHost<float, 2>(
+                vecs.data(), stream, {vecs.getSize(0), vecs.getSize(1)});
+        auto cpuDistances = std::vector<float>(vecs.getSize(0) * nprobe);
+        auto cpuIndices = std::vector<idx_t>(vecs.getSize(0) * nprobe);
+
+        coarseQuantizer->search(
+                vecs.getSize(0),
+                cpuVecs.data(),
+                nprobe,
+                cpuDistances.data(),
+                cpuIndices.data());
+
+        distances.copyFrom(cpuDistances, stream);
+
+        // Did we also want to return IVF cell residuals for the query vectors?
+        if (residuals) {
+            // we need space for the residuals as well
+            auto cpuResiduals =
+                    std::vector<float>(vecs.getSize(0) * nprobe * dim_);
+
+            coarseQuantizer->compute_residual_n(
+                    vecs.getSize(0) * nprobe,
+                    cpuVecs.data(),
+                    cpuResiduals.data(),
+                    cpuIndices.data());
+
+            residuals->copyFrom(cpuResiduals, stream);
+        }
+
+        // Did we also want to return the IVF cell centroids themselves?
+        if (centroids) {
+            auto cpuCentroids =
+                    std::vector<float>(vecs.getSize(0) * nprobe * dim_);
+
+            coarseQuantizer->reconstruct_batch(
+                    vecs.getSize(0) * nprobe,
+                    cpuIndices.data(),
+                    cpuCentroids.data());
+
+            centroids->copyFrom(cpuCentroids, stream);
+        }
+
+        indices.copyFrom(cpuIndices, stream);
+    }
+}
+
+idx_t IVFBase::addVectors(
+        Index* coarseQuantizer,
+        Tensor<float, 2, true>& vecs,
+        Tensor<idx_t, 1, true>& indices) {
+    FAISS_ASSERT(vecs.getSize(0) == indices.getSize(0));
+    FAISS_ASSERT(vecs.getSize(1) == dim_);
+
+    auto stream = resources_->getDefaultStreamCurrentDevice();
+
+    // Determine which IVF lists we need to append to
+    // We report distances from the shared query function, but we don't need
+    // them
+    DeviceTensor<float, 2, true> unusedIVFDistances(
+            resources_,
+            makeTempAlloc(AllocType::Other, stream),
+            {vecs.getSize(0), 1});
+
+    // We do need the closest IVF cell IDs though
+    DeviceTensor<idx_t, 2, true> ivfIndices(
+            resources_,
+            makeTempAlloc(AllocType::Other, stream),
+            {vecs.getSize(0), 1});
+
+    // Calculate residuals for these vectors, if needed
+    DeviceTensor<float, 3, true> residuals(
+            resources_,
+            makeTempAlloc(AllocType::Other, stream),
+            {vecs.getSize(0), 1, dim_});
+
+    searchCoarseQuantizer_(
+            coarseQuantizer,
+            1, // nprobe
+            vecs,
+            unusedIVFDistances,
+            ivfIndices,
+            useResidual_ ? &residuals : nullptr,
+            nullptr);
+
+    // Copy the lists that we wish to append to back to the CPU
+    // FIXME: really this can be into pinned memory and a true async
+    // copy on a different stream; we can start the copy early, but it's
+    // tiny
+    auto ivfIndicesHost = ivfIndices.copyToVector(stream);
+
+    // Now we add the encoded vectors to the individual lists
+    // First, make sure that there is space available for adding the new
+    // encoded vectors and indices
+
+    // list id -> vectors being added
+    std::unordered_map<idx_t, std::vector<idx_t>> listToVectorIds;
+
+    // vector id -> which list it is being appended to
+    std::vector<idx_t> vectorIdToList(vecs.getSize(0));
+
+    // vector id -> offset in list
+    // (we already have vector id -> list id in listIds)
+    std::vector<idx_t> listOffsetHost(ivfIndicesHost.size());
+
+    // Number of valid vectors that we actually add; we return this
+    idx_t numAdded = 0;
+
+    for (idx_t i = 0; i < ivfIndicesHost.size(); ++i) {
+        auto listId = ivfIndicesHost[i];
+
+        // Add vector could be invalid (contains NaNs etc)
+        if (listId < 0) {
+            listOffsetHost[i] = -1;
+            vectorIdToList[i] = -1;
+            continue;
+        }
+
+        FAISS_ASSERT(listId < numLists_);
+        ++numAdded;
+        vectorIdToList[i] = listId;
+
+        auto offset = deviceListData_[listId]->numVecs;
+
+        auto it = listToVectorIds.find(listId);
+        if (it != listToVectorIds.end()) {
+            offset += it->second.size();
+            it->second.push_back(i);
+        } else {
+            listToVectorIds[listId] = std::vector<idx_t>{i};
+        }
+
+        listOffsetHost[i] = offset;
+    }
+
+    // If we didn't add anything (all invalid vectors that didn't map to IVF
+    // clusters), no need to continue
+    if (numAdded == 0) {
+        return 0;
+    }
+
+    // unique lists being added to
+    std::vector<idx_t> uniqueLists;
+
+    for (auto& vecs : listToVectorIds) {
+        uniqueLists.push_back(vecs.first);
+    }
+
+    std::sort(uniqueLists.begin(), uniqueLists.end());
+
+    // In the same order as uniqueLists, list the vectors being added to that
+    // list contiguously (unique list 0 vectors ...)(unique list 1 vectors ...)
+    // ...
+    std::vector<idx_t> vectorsByUniqueList;
+
+    // For each of the unique lists, the start offset in vectorsByUniqueList
+    std::vector<idx_t> uniqueListVectorStart;
+
+    // For each of the unique lists, where we start appending in that list by
+    // the vector offset
+    std::vector<idx_t> uniqueListStartOffset;
+
+    // For each of the unique lists, find the vectors which should be appended
+    // to that list
+    for (auto ul : uniqueLists) {
+        uniqueListVectorStart.push_back(vectorsByUniqueList.size());
+
+        FAISS_ASSERT(listToVectorIds.count(ul) != 0);
+
+        // The vectors we are adding to this list
+        auto& vecs = listToVectorIds[ul];
+        vectorsByUniqueList.insert(
+                vectorsByUniqueList.end(), vecs.begin(), vecs.end());
+
+        // How many vectors we previously had (which is where we start appending
+        // on the device)
+        uniqueListStartOffset.push_back(deviceListData_[ul]->numVecs);
+    }
+
+    // We terminate uniqueListVectorStart with the overall number of vectors
+    // being added, which could be different than vecs.getSize(0) as some
+    // vectors could be invalid
+    uniqueListVectorStart.push_back(vectorsByUniqueList.size());
+
+    // We need to resize the data structures for the inverted lists on
+    // the GPUs, which means that they might need reallocation, which
+    // means that their base address may change. Figure out the new base
+    // addresses, and update those in a batch on the device
+    {
+        // Resize all of the lists that we are appending to
+        for (auto& counts : listToVectorIds) {
+            auto listId = counts.first;
+            idx_t numVecsToAdd = counts.second.size();
+
+            auto& codes = deviceListData_[listId];
+            auto oldNumVecs = codes->numVecs;
+            auto newNumVecs = codes->numVecs + numVecsToAdd;
+
+            auto newSizeBytes = getGpuVectorsEncodingSize_(newNumVecs);
+            codes->data.resize(newSizeBytes, stream);
+            codes->numVecs = newNumVecs;
+
+            auto& indices = deviceListIndices_[listId];
+            if ((indicesOptions_ == INDICES_32_BIT) ||
+                (indicesOptions_ == INDICES_64_BIT)) {
+                size_t indexSize = (indicesOptions_ == INDICES_32_BIT)
+                        ? sizeof(int)
+                        : sizeof(idx_t);
+
+                indices->data.resize(
+                        indices->data.size() + numVecsToAdd * indexSize,
+                        stream);
+                FAISS_ASSERT(indices->numVecs == oldNumVecs);
+                indices->numVecs = newNumVecs;
+
+            } else if (indicesOptions_ == INDICES_CPU) {
+                // indices are stored on the CPU side
+                FAISS_ASSERT(listId < listOffsetToUserIndex_.size());
+
+                auto& userIndices = listOffsetToUserIndex_[listId];
+                userIndices.resize(newNumVecs);
+            } else {
+                // indices are not stored on the GPU or CPU side
+                FAISS_ASSERT(indicesOptions_ == INDICES_IVF);
+            }
+
+            // This is used by the multi-pass query to decide how much scratch
+            // space to allocate for intermediate results
+            maxListLength_ = std::max(maxListLength_, newNumVecs);
+        }
+
+        // Update all pointers and sizes on the device for lists that we
+        // appended to
+        updateDeviceListInfo_(uniqueLists, stream);
+    }
+
+    // If we're maintaining the indices on the CPU side, update our
+    // map. We already resized our map above.
+    if (indicesOptions_ == INDICES_CPU) {
+        // We need to maintain the indices on the CPU side
+        HostTensor<idx_t, 1, true> hostIndices(indices, stream);
+
+        for (idx_t i = 0; i < hostIndices.getSize(0); ++i) {
+            idx_t listId = ivfIndicesHost[i];
+
+            // Add vector could be invalid (contains NaNs etc)
+            if (listId < 0) {
+                continue;
+            }
+
+            auto offset = listOffsetHost[i];
+            FAISS_ASSERT(offset >= 0);
+
+            FAISS_ASSERT(listId < listOffsetToUserIndex_.size());
+            auto& userIndices = listOffsetToUserIndex_[listId];
+
+            FAISS_ASSERT(offset < userIndices.size());
+            userIndices[offset] = hostIndices[i];
+        }
+    }
+
+    // Copy the offsets to the GPU
+    auto ivfIndices1dDevice = ivfIndices.downcastOuter<1>();
+    auto residuals2dDevice = residuals.downcastOuter<2>();
+    auto listOffsetDevice =
+            toDeviceTemporary(resources_, listOffsetHost, stream);
+    auto uniqueListsDevice = toDeviceTemporary(resources_, uniqueLists, stream);
+    auto vectorsByUniqueListDevice =
+            toDeviceTemporary(resources_, vectorsByUniqueList, stream);
+    auto uniqueListVectorStartDevice =
+            toDeviceTemporary(resources_, uniqueListVectorStart, stream);
+    auto uniqueListStartOffsetDevice =
+            toDeviceTemporary(resources_, uniqueListStartOffset, stream);
+
+    // Actually encode and append the vectors
+    appendVectors_(
+            vecs,
+            residuals2dDevice,
+            indices,
+            uniqueListsDevice,
+            vectorsByUniqueListDevice,
+            uniqueListVectorStartDevice,
+            uniqueListStartOffsetDevice,
+            ivfIndices1dDevice,
+            listOffsetDevice,
+            stream);
+
+    // We added this number
+    return numAdded;
+}
+
+} // namespace gpu
+} // namespace faiss
